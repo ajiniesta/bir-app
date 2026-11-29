@@ -214,7 +214,7 @@ The official frontend lives in `web-nextjs/` as a standalone Node/npm applicatio
 
 | Route | Files | Auth | Description |
 |-------|-------|------|-------------|
-| `/` | `app/page.tsx` | public / authenticated | Landing page with public counters (`GET /api/stats`) when anonymous; full dashboard (allowed banks, free-mode & mock-exam stats, quick links) when authenticated |
+| `/` | `app/page.tsx` | public / authenticated | Fast static landing & dashboard with quick-action links (`prefetch={false}` on authenticated dynamic routes) and generic platform overview (study tools & FSE specialties), making zero backend API calls |
 | `/login` | `app/login/page.tsx`, `LoginForm.tsx` | public | Login form authenticating via NextAuth Credentials & `/api/auth/login` |
 | `/register` | `app/register/page.tsx` | public | Self-registration form (`POST /api/auth/register`, creates `USER`) |
 | `/logout` | `app/logout/page.tsx` | authenticated | Signs out of the NextAuth session |
@@ -356,7 +356,7 @@ answer_proposal (id, question_id, proposed_by, proposed_letter, proposed_text, c
 - The creation/edit component (`web-nextjs/app/simulacros/MockExamForm.tsx`) filters questions client-side by bank, by **category chips** (multi-select, with counts and a "Sin categoría" bucket) and by **text search over the question statement** (case- and accent-insensitive). It also has a **tag selector** with an "Añadir todas del tag" button that appends every question of the selected tag (including a "Sin tag" bucket). The toolbar can add N random questions from the current filter, select all currently visible ones, or clear the selection, all capped at **210 questions** (200 for the exam + 10 reserve).
 - Attempts are **exam-style**: no feedback while answering. The user answers question by question with a position navigator, can change answers and save progress, and only sees the correct answers **and the explanation** after submitting (`/simulacros/[id]/attempts/[attemptId]/result`).
 - Access rules: `USER` only sees mock exams of its assigned banks (403 if it has none); ADMIN/CREATOR see all. An attempt is only visible to its owner.
-- Statistics: `GET /api/stats/mock-exams` returns the user's attempt count, average and best score plus a per-mock-exam breakdown; the dashboard (`app/page.tsx`) shows them under "Tus simulacros".
+- Statistics: `GET /api/stats/mock-exams` returns the user's attempt count, average and best score plus a per-mock-exam breakdown.
 - In `web-nextjs` the flow is `/simulacros` (list) → `/simulacros/[id]` (detail + history) → `/simulacros/[id]/attempts/[attemptId]` (answer) → `/simulacros/[id]/attempts/[attemptId]/result`.
 - **Printable PDF / Sheet**: in `web-nextjs`, `/simulacros/[id]/pdf` renders a clean print-optimized view (`@media print` via Tailwind `print:` utilities) with all questions, options (never the correct answer), instructions header, and a final **answer sheet** grid, triggered via `PrintButton` (`window.print()`). *(In legacy `web`, `/simulacros/{id}/pdf` used OpenHTMLtoPDF).*
 - Deleting a question that belongs to a mock exam is rejected (`400`); remove it from the mock exam first.
