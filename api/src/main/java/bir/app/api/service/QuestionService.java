@@ -1,5 +1,6 @@
 package bir.app.api.service;
 
+import bir.app.api.dto.BankMetadataResponse;
 import bir.app.api.dto.CreateQuestionRequest;
 import bir.app.api.dto.DashboardStatsResponse;
 import bir.app.api.dto.QuestionPageResponse;
@@ -217,6 +218,54 @@ public class QuestionService {
         List<String> sorted = new ArrayList<>(parsed);
         sorted.sort(String.CASE_INSENSITIVE_ORDER.thenComparing(String::compareTo));
         return List.copyOf(sorted);
+    }
+
+    /**
+     * Metadatos ligeros de un banco (o de toda la plataforma si {@code examType} es vacío)
+     * para poblar chips de categorías y selector de tags en simulacros sin cargar preguntas.
+     */
+    @Transactional
+    public BankMetadataResponse bankMetadata(@Nullable String examType) {
+        String code = normalize(examType);
+        List<String> rawCategories;
+        List<String> rawTags;
+        long total;
+        if (code == null) {
+            rawCategories = questionRepository.findDistinctCategories();
+            rawTags = questionRepository.findDistinctTags();
+            total = questionRepository.count();
+        } else {
+            String upper = code.toUpperCase(Locale.ROOT);
+            rawCategories = questionRepository.findDistinctCategoriesByExamTypeCode(upper);
+            rawTags = questionRepository.findDistinctRawTagsByExamTypeCode(upper);
+            total = questionRepository.countAllByExamTypeCode(upper);
+        }
+        List<String> categories = rawCategories == null ? List.of() : List.copyOf(rawCategories);
+        List<String> parsedTags = new ArrayList<>(QuestionTagSupport.parse(null, rawTags == null ? List.of() : rawTags));
+        parsedTags.sort(String.CASE_INSENSITIVE_ORDER.thenComparing(String::compareTo));
+        return new BankMetadataResponse(categories, List.copyOf(parsedTags), total);
+    }
+
+    /**
+     * Devuelve únicamente los IDs de preguntas que cumplen los filtros indicados
+     * (para añadir todas las de un tag o N al azar en simulacros sin descargar enunciados ni opciones).
+     */
+    @Transactional
+    public List<Long> findMatchingIds(@Nullable String examType,
+                                      @Nullable String category,
+                                      @Nullable String tag,
+                                      @Nullable String q) {
+        String examTypeCode = normalize(examType);
+        String categoryFilter = normalize(category);
+        String tagFilter = normalize(tag);
+        String text = normalizeSearch(q);
+        String pattern = text.isEmpty() ? "" : "%" + text + "%";
+        List<Long> ids = questionRepository.findMatchingIds(
+                examTypeCode == null ? "" : examTypeCode.toUpperCase(Locale.ROOT),
+                categoryFilter == null ? "" : categoryFilter,
+                tagFilter == null ? "" : tagFilter,
+                pattern);
+        return ids == null ? List.of() : ids;
     }
 
     private static List<String> validateAndResolveTags(CreateQuestionRequest request) {

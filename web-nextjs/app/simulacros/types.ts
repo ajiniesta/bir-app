@@ -98,6 +98,20 @@ export interface QuestionSummary {
   tags?: string[] | null;
 }
 
+export interface BankMetadata {
+  categories: string[];
+  tags: string[];
+  totalQuestions: number;
+}
+
+export interface SimulacroQuestionPage {
+  items: QuestionSummary[];
+  page: number;
+  size: number;
+  total: number;
+  totalPages: number;
+}
+
 export interface MyProposalResponse {
   id: number;
   questionId: number;

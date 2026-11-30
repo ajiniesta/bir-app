@@ -3,7 +3,12 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import Navbar from "@/app/components/Navbar";
 import MockExamForm from "../../MockExamForm";
-import { ExamType, QuestionSummary, MockExamResponse } from "../../types";
+import {
+  ExamType,
+  MockExamResponse,
+  BankMetadata,
+  SimulacroQuestionPage,
+} from "../../types";
 
 export const instant = false;
 
@@ -66,7 +71,8 @@ export default async function EditSimulacroPage(props: EditSimulacroPageProps) {
 
   let mockExam: MockExamResponse | null = null;
   let examTypes: ExamType[] = [];
-  let allQuestions: QuestionSummary[] = [];
+  let initialPage: SimulacroQuestionPage | null = null;
+  let initialMetadata: BankMetadata | null = null;
   let unauthorized = false;
 
   try {
@@ -98,17 +104,6 @@ export default async function EditSimulacroPage(props: EditSimulacroPageProps) {
     }
   } catch {}
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/questions`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      allQuestions = await res.json();
-    }
-  } catch {}
-
   if (!mockExam) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
@@ -122,6 +117,37 @@ export default async function EditSimulacroPage(props: EditSimulacroPageProps) {
     );
   }
 
+  if (mockExam.examTypeCode) {
+    const encodedBank = encodeURIComponent(mockExam.examTypeCode);
+    await Promise.all([
+      fetch(`${apiBaseUrl}/api/questions/bank-metadata?examType=${encodedBank}`, {
+        method: "GET",
+        headers,
+        cache: "no-store",
+      })
+        .then(async (res) => {
+          if (res.ok) {
+            initialMetadata = await res.json();
+          }
+        })
+        .catch(() => {}),
+      fetch(
+        `${apiBaseUrl}/api/questions/page?examType=${encodedBank}&page=1&size=20`,
+        {
+          method: "GET",
+          headers,
+          cache: "no-store",
+        }
+      )
+        .then(async (res) => {
+          if (res.ok) {
+            initialPage = await res.json();
+          }
+        })
+        .catch(() => {}),
+    ]);
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       <Navbar session={session} />
@@ -130,7 +156,8 @@ export default async function EditSimulacroPage(props: EditSimulacroPageProps) {
         <MockExamForm
           initialExam={mockExam}
           examTypes={examTypes}
-          allQuestions={allQuestions}
+          initialPage={initialPage}
+          initialMetadata={initialMetadata}
           accessToken={user.accessToken}
         />
       </main>

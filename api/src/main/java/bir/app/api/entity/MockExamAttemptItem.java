@@ -2,16 +2,17 @@ package bir.app.api.entity;
 
 import bir.app.api.support.QuestionTagSupport;
 import jakarta.persistence.*;
-import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Snapshot de una pregunta dentro de un intento. El texto, la categoría y la
- * letra correcta se congelan al iniciar el intento para que las estadísticas no
- * cambien si la pregunta se edita o se borra después.
+ * Snapshot de una pregunta dentro de un intento. El texto, la categoría, las
+ * opciones (en JSONB) y la letra correcta se congelan al iniciar el intento para
+ * que las estadísticas no cambien si la pregunta se edita o se borra después.
  */
 @Entity
 @Table(name = "mock_exam_attempt_item", uniqueConstraints = {
@@ -63,9 +64,8 @@ public class MockExamAttemptItem {
     @Column(name = "answered_at")
     private LocalDateTime answeredAt;
 
-    @OneToMany(mappedBy = "item", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    @OrderBy("letter ASC")
-    @BatchSize(size = 250)
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "options_json", nullable = false, columnDefinition = "jsonb")
     private List<MockExamAttemptItemOption> options = new ArrayList<>();
 
     public boolean isAnswered() {

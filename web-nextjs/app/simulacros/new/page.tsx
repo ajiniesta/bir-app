@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import Navbar from "@/app/components/Navbar";
 import MockExamForm from "../MockExamForm";
-import { ExamType, QuestionSummary } from "../types";
+import { ExamType } from "../types";
 
 export const instant = false;
 
@@ -58,7 +58,6 @@ export default async function CreateSimulacroPage() {
   }
 
   let examTypes: ExamType[] = [];
-  let allQuestions: QuestionSummary[] = [];
   let unauthorized = false;
 
   try {
@@ -79,17 +78,6 @@ export default async function CreateSimulacroPage() {
     return null;
   }
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/questions`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      allQuestions = await res.json();
-    }
-  } catch {}
-
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       <Navbar session={session} />
@@ -97,7 +85,6 @@ export default async function CreateSimulacroPage() {
         <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-6">Nuevo simulacro</h1>
         <MockExamForm
           examTypes={examTypes}
-          allQuestions={allQuestions}
           accessToken={user.accessToken}
         />
       </main>

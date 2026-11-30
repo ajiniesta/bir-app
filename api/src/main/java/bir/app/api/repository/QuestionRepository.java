@@ -56,6 +56,31 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
     @Query("SELECT DISTINCT q.tag FROM Question q WHERE q.tag IS NOT NULL AND q.tag <> '' ORDER BY q.tag")
     List<String> findDistinctTags();
 
+    @Query("SELECT COUNT(q) FROM Question q WHERE q.examType.code = :examTypeCode")
+    long countAllByExamTypeCode(String examTypeCode);
+
+    @Query("SELECT DISTINCT q.category FROM Question q " +
+           "WHERE q.examType.code = :examTypeCode AND q.category IS NOT NULL AND q.category <> '' ORDER BY q.category")
+    List<String> findDistinctCategoriesByExamTypeCode(String examTypeCode);
+
+    @Query("SELECT DISTINCT q.tag FROM Question q " +
+           "WHERE q.examType.code = :examTypeCode AND q.tag IS NOT NULL AND q.tag <> ''")
+    List<String> findDistinctRawTagsByExamTypeCode(String examTypeCode);
+
+    @Query("""
+            SELECT q.id FROM Question q JOIN q.examType e
+            WHERE (:examType = '' OR e.code = :examType)
+              AND (:category = ''
+                   OR (:category = '__NONE__' AND (q.category IS NULL OR q.category = ''))
+                   OR q.category = :category)
+              AND (:tag = ''
+                   OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
+            ORDER BY q.id ASC
+            """)
+    List<Long> findMatchingIds(String examType, String category, String tag, String text);
+
     // --- Consultas ligeras de filtros y pools jugables (0 JOIN con answer_option) ---
 
     @Query("SELECT DISTINCT q.category FROM Question q " +

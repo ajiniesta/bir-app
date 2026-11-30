@@ -34,5 +34,6 @@
     <include file="changes/028-add-missing-and-covering-indexes.sql" relativeToChangelogFile="true"/>
     <include file="changes/029-optimize-question-search-tags-and-flags.sql" relativeToChangelogFile="true"/>
     <include file="changes/030-denormalize-headers-and-item-snapshots.sql" relativeToChangelogFile="true"/>
+    <include file="changes/031-compact-attempt-options-to-jsonb.sql" relativeToChangelogFile="true"/>
 
 </databaseChangeLog>

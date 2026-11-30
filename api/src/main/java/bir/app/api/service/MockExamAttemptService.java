@@ -79,10 +79,8 @@ public class MockExamAttemptService {
             item.setExplanation(question.getExplanation());
             item.setCorrectLetter(correct);
             for (AnswerOption option : question.getAnswerOptions()) {
-                MockExamAttemptItemOption snapshot = new MockExamAttemptItemOption(
-                        option.getLetter(), option.getText(), option.getIsCorrect());
-                snapshot.setItem(item);
-                item.getOptions().add(snapshot);
+                item.getOptions().add(new MockExamAttemptItemOption(
+                        option.getLetter(), option.getText(), option.getIsCorrect()));
             }
             attempt.getItems().add(item);
         }

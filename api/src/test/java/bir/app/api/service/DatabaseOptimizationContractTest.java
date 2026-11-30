@@ -222,4 +222,26 @@ class DatabaseOptimizationContractTest {
         verify(answerProposalRepository, never()).findOrderedByStatus(ProposalStatus.PENDING);
         verify(answerProposalRepository, never()).findOrdered();
     }
+
+    @Test
+    @DisplayName("Opción 3 JSONB: MockExamAttemptItemOption ya no es entidad JPA y MockExamAttemptItem.options persiste en columna options_json JSONB sin @OneToMany")
+    void mockExamAttemptOptionsAreCompactedToJsonbColumnWithoutChildTable() throws NoSuchFieldException {
+        assertThat(bir.app.api.entity.MockExamAttemptItemOption.class.isAnnotationPresent(jakarta.persistence.Entity.class))
+                .as("MockExamAttemptItemOption no debe ser una tabla/entidad JPA independiente")
+                .isFalse();
+
+        var optionsField = bir.app.api.entity.MockExamAttemptItem.class.getDeclaredField("options");
+        assertThat(optionsField.isAnnotationPresent(jakarta.persistence.OneToMany.class))
+                .as("MockExamAttemptItem.options no debe tener relación @OneToMany")
+                .isFalse();
+
+        var column = optionsField.getAnnotation(jakarta.persistence.Column.class);
+        assertThat(column).isNotNull();
+        assertThat(column.name()).isEqualTo("options_json");
+        assertThat(column.columnDefinition()).isEqualToIgnoringCase("jsonb");
+
+        var jdbcType = optionsField.getAnnotation(org.hibernate.annotations.JdbcTypeCode.class);
+        assertThat(jdbcType).isNotNull();
+        assertThat(jdbcType.value()).isEqualTo(org.hibernate.type.SqlTypes.JSON);
+    }
 }

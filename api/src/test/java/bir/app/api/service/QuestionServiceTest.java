@@ -329,4 +329,32 @@ class QuestionServiceTest {
         assertThat(response.totalQuestions()).isEqualTo(15);
         assertThat(response.byExamType()).hasSize(2);
     }
+
+    @Test
+    @DisplayName("bankMetadata devuelve categorías, tags deduplicados/ordenados y total del banco indicado")
+    void bankMetadataReturnsCategoriesTagsAndTotalForExamType() {
+        when(questionRepository.findDistinctCategoriesByExamTypeCode("MIR"))
+                .thenReturn(List.of("Anatomía", "Cardiología"));
+        when(questionRepository.findDistinctRawTagsByExamTypeCode("MIR"))
+                .thenReturn(List.of("hipertension, farmacos", "enzimas, Farmacos"));
+        when(questionRepository.countAllByExamTypeCode("MIR")).thenReturn(25L);
+
+        var metadata = service.bankMetadata(" mir ");
+
+        assertThat(metadata.totalQuestions()).isEqualTo(25L);
+        assertThat(metadata.categories()).containsExactly("Anatomía", "Cardiología");
+        assertThat(metadata.tags()).containsExactly("enzimas", "farmacos", "hipertension");
+    }
+
+    @Test
+    @DisplayName("findMatchingIds normaliza filtros, cortocircuita búsqueda vacía y delega en SQL")
+    void findMatchingIdsDelegatesToSqlWithNormalizedFilters() {
+        when(questionRepository.findMatchingIds("MIR", "Cardiología", "hipertension", ""))
+                .thenReturn(List.of(101L, 103L));
+
+        List<Long> ids = service.findMatchingIds("mir", " Cardiología ", "hipertension", "   ");
+
+        assertThat(ids).containsExactly(101L, 103L);
+        verify(questionRepository).findMatchingIds("MIR", "Cardiología", "hipertension", "");
+    }
 }

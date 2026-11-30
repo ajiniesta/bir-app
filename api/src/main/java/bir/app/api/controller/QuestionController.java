@@ -1,5 +1,6 @@
 package bir.app.api.controller;
 
+import bir.app.api.dto.BankMetadataResponse;
 import bir.app.api.dto.CreateQuestionRequest;
 import bir.app.api.dto.DuplicatePurgeRequest;
 import bir.app.api.dto.DuplicatePurgeResponse;
@@ -59,6 +60,19 @@ public class QuestionController {
     @Secured(SecurityRule.IS_AUTHENTICATED)
     public List<String> categories() {
         return questionService.listCategories();
+    }
+
+    @Get("/bank-metadata{?examType}")
+    public BankMetadataResponse bankMetadata(@Nullable String examType) {
+        return questionService.bankMetadata(examType);
+    }
+
+    @Get("/ids{?examType,category,tag,q}")
+    public List<Long> matchingIds(@Nullable String examType,
+                                  @Nullable String category,
+                                  @Nullable String tag,
+                                  @Nullable String q) {
+        return questionService.findMatchingIds(examType, category, tag, q);
     }
 
     @Get("/{id}")
