@@ -2,10 +2,7 @@ package bir.app.api.service;
 
 import bir.app.api.dto.QuestionStatsResponse;
 import bir.app.api.dto.StatsOverviewResponse;
-import bir.app.api.entity.AppUser;
-import bir.app.api.entity.MockExamAttemptItem;
-import bir.app.api.entity.ReviewSessionItem;
-import bir.app.api.entity.SessionItem;
+import bir.app.api.dto.StatsProjections;
 import bir.app.api.repository.FreeSessionRepository;
 import bir.app.api.repository.MockExamAttemptItemRepository;
 import bir.app.api.repository.MockExamAttemptRepository;
@@ -28,10 +25,9 @@ import java.util.Set;
 /**
  * Estadísticas de práctica combinando el modo libre, modo repaso y los simulacros entregados.
  *
- * <p>El desglose por categoría incluye todas las categorías del banco, aunque
- * todavía no se haya respondido nada en ellas: así el usuario ve qué le queda
- * por practicar. La vista global (todos los usuarios) solo se calcula para
- * ADMIN y CREATOR.</p>
+ * <p>Todas las sumas y agrupaciones por categoría, pregunta y usuario se ejecutan
+ * directamente en PostgreSQL mediante proyecciones {@code GROUP BY} / {@code COUNT} / {@code SUM},
+ * evitando hidratar entidades históricas en la memoria de la JVM.</p>
  */
 @Singleton
 public class StatisticsService {
@@ -78,17 +74,18 @@ public class StatisticsService {
 
     @Transactional
     public StatsOverviewResponse overview(String username) {
-        List<SessionItem> freeAnswered = sessionItemRepository.findAnsweredByUsername(username);
-        List<MockExamAttemptItem> mockAnswered = finishedOnly(
-                mockExamAttemptItemRepository.findAnsweredFinishedByUsername(username));
-        List<ReviewSessionItem> reviewAnswered = reviewSessionItemRepository == null
+        List<StatsProjections.CategoryAggregate> freeByCat =
+                nullToEmpty(sessionItemRepository.aggregateByCategoryForUsername(username));
+        List<StatsProjections.CategoryAggregate> mockByCat =
+                nullToEmpty(mockExamAttemptItemRepository.aggregateFinishedByCategoryForUsername(username));
+        List<StatsProjections.CategoryAggregate> reviewByCat = reviewSessionItemRepository == null
                 ? List.of()
-                : reviewSessionItemRepository.findAnsweredByUsername(username);
+                : nullToEmpty(reviewSessionItemRepository.aggregateByCategoryForUsername(username));
 
         long freeSessions = freeSessionRepository.countByUserUsername(username);
         long mockAttempts = mockExamAttemptRepository.countFinishedByUsername(username);
-        long answered = freeAnswered.size() + mockAnswered.size() + reviewAnswered.size();
-        long correct = countCorrect(freeAnswered) + countCorrectMock(mockAnswered) + countCorrectReview(reviewAnswered);
+        long answered = sumAnswered(freeByCat) + sumAnswered(mockByCat) + sumAnswered(reviewByCat);
+        long correct = sumCorrect(freeByCat) + sumCorrect(mockByCat) + sumCorrect(reviewByCat);
 
         StatsOverviewResponse.Summary mine = new StatsOverviewResponse.Summary(
                 freeSessions,
@@ -96,19 +93,29 @@ public class StatisticsService {
                 answered,
                 correct,
                 pct(correct, answered),
-                byCategory(freeAnswered, mockAnswered, reviewAnswered, myBankCategories(username)));
+                byCategory(freeByCat, mockByCat, reviewByCat, myBankCategories(username)));
 
         StatsOverviewResponse.Global global = null;
         if (accessControlService.hasGlobalBankAccess(username)) {
-            List<SessionItem> allFree = sessionItemRepository.findAllAnswered();
-            List<MockExamAttemptItem> allMock = finishedOnly(
-                    mockExamAttemptItemRepository.findAllAnsweredFinished());
-            List<ReviewSessionItem> allReview = reviewSessionItemRepository == null
+            List<StatsProjections.CategoryAggregate> allFreeByCat =
+                    nullToEmpty(sessionItemRepository.aggregateByCategoryGlobal());
+            List<StatsProjections.CategoryAggregate> allMockByCat =
+                    nullToEmpty(mockExamAttemptItemRepository.aggregateFinishedByCategoryGlobal());
+            List<StatsProjections.CategoryAggregate> allReviewByCat = reviewSessionItemRepository == null
                     ? List.of()
-                    : reviewSessionItemRepository.findAllAnswered();
-            long globalAnswered = allFree.size() + allMock.size() + allReview.size();
-            long globalCorrect = countCorrect(allFree) + countCorrectMock(allMock) + countCorrectReview(allReview);
-            List<StatsOverviewResponse.UserStats> byUser = byUser(allFree, allMock, allReview);
+                    : nullToEmpty(reviewSessionItemRepository.aggregateByCategoryGlobal());
+
+            List<StatsProjections.UserAggregate> freeByUser =
+                    nullToEmpty(sessionItemRepository.aggregateByUserGlobal());
+            List<StatsProjections.UserAggregate> mockByUser =
+                    nullToEmpty(mockExamAttemptItemRepository.aggregateFinishedByUserGlobal());
+            List<StatsProjections.UserAggregate> reviewByUser = reviewSessionItemRepository == null
+                    ? List.of()
+                    : nullToEmpty(reviewSessionItemRepository.aggregateByUserGlobal());
+
+            long globalAnswered = sumAnswered(allFreeByCat) + sumAnswered(allMockByCat) + sumAnswered(allReviewByCat);
+            long globalCorrect = sumCorrect(allFreeByCat) + sumCorrect(allMockByCat) + sumCorrect(allReviewByCat);
+            List<StatsOverviewResponse.UserStats> byUser = byUser(freeByUser, mockByUser, reviewByUser);
 
             global = new StatsOverviewResponse.Global(
                     byUser.size(),
@@ -117,7 +124,8 @@ public class StatisticsService {
                     globalAnswered,
                     globalCorrect,
                     pct(globalCorrect, globalAnswered),
-                    byCategory(allFree, allMock, allReview, questionRepository.findDistinctCategories()),
+                    byCategory(allFreeByCat, allMockByCat, allReviewByCat,
+                            nullToEmpty(questionRepository.findDistinctCategories())),
                     byUser);
         }
 
@@ -125,9 +133,8 @@ public class StatisticsService {
     }
 
     /**
-     * Estadísticas de una pregunta concreta (modo libre + modo repaso + simulacros entregados):
-     * veces respondida y porcentaje de acierto en toda la plataforma y por el
-     * usuario autenticado.
+     * Estadísticas de una pregunta concreta (modo libre + modo repaso + simulacros entregados)
+     * resueltas mediante agregaciones SQL COUNT/SUM directas.
      */
     @Transactional
     public QuestionStatsResponse questionStats(Long questionId, String username) {
@@ -135,15 +142,16 @@ public class StatisticsService {
             throw new NoSuchElementException("Pregunta no encontrada: " + questionId);
         }
 
-        List<SessionItem> freeAnswered = sessionItemRepository.findAnsweredByQuestionId(questionId);
-        List<MockExamAttemptItem> mockAnswered = finishedOnly(
-                mockExamAttemptItemRepository.findAnsweredFinishedByQuestionId(questionId));
-        List<ReviewSessionItem> reviewAnswered = reviewSessionItemRepository == null
-                ? List.of()
-                : reviewSessionItemRepository.findAnsweredByQuestionId(questionId);
+        StatsProjections.CountAggregate platformFree =
+                zeroIfNull(sessionItemRepository.countAnsweredByQuestionId(questionId));
+        StatsProjections.CountAggregate platformMock =
+                zeroIfNull(mockExamAttemptItemRepository.countFinishedAnsweredByQuestionId(questionId));
+        StatsProjections.CountAggregate platformReview = reviewSessionItemRepository == null
+                ? new StatsProjections.CountAggregate(0L, 0L)
+                : zeroIfNull(reviewSessionItemRepository.countAnsweredByQuestionId(questionId));
 
-        long platformAnswered = freeAnswered.size() + mockAnswered.size() + reviewAnswered.size();
-        long platformCorrect = countCorrect(freeAnswered) + countCorrectMock(mockAnswered) + countCorrectReview(reviewAnswered);
+        long platformAnswered = platformFree.answered() + platformMock.answered() + platformReview.answered();
+        long platformCorrect = platformFree.correct() + platformMock.correct() + platformReview.correct();
         long platformIncorrect = platformAnswered - platformCorrect;
         QuestionStatsResponse.ScopeStats platform = new QuestionStatsResponse.ScopeStats(
                 platformAnswered,
@@ -152,27 +160,20 @@ public class StatisticsService {
                 pct(platformCorrect, platformAnswered)
         );
 
-        List<SessionItem> userFree = freeAnswered.stream()
-                .filter(i -> i.getSession() != null
-                        && i.getSession().getUser() != null
-                        && username != null
-                        && username.equals(i.getSession().getUser().getUsername()))
-                .toList();
-        List<MockExamAttemptItem> userMock = mockAnswered.stream()
-                .filter(i -> i.getAttempt() != null
-                        && i.getAttempt().getUser() != null
-                        && username != null
-                        && username.equals(i.getAttempt().getUser().getUsername()))
-                .toList();
-        List<ReviewSessionItem> userReview = reviewAnswered.stream()
-                .filter(i -> i.getSession() != null
-                        && i.getSession().getUser() != null
-                        && username != null
-                        && username.equals(i.getSession().getUser().getUsername()))
-                .toList();
+        long userAnswered = 0L;
+        long userCorrect = 0L;
+        if (username != null && !username.isBlank()) {
+            StatsProjections.CountAggregate userFree =
+                    zeroIfNull(sessionItemRepository.countAnsweredByQuestionIdAndUsername(questionId, username));
+            StatsProjections.CountAggregate userMock =
+                    zeroIfNull(mockExamAttemptItemRepository.countFinishedAnsweredByQuestionIdAndUsername(questionId, username));
+            StatsProjections.CountAggregate userReview = reviewSessionItemRepository == null
+                    ? new StatsProjections.CountAggregate(0L, 0L)
+                    : zeroIfNull(reviewSessionItemRepository.countAnsweredByQuestionIdAndUsername(questionId, username));
 
-        long userAnswered = userFree.size() + userMock.size() + userReview.size();
-        long userCorrect = countCorrect(userFree) + countCorrectMock(userMock) + countCorrectReview(userReview);
+            userAnswered = userFree.answered() + userMock.answered() + userReview.answered();
+            userCorrect = userFree.correct() + userMock.correct() + userReview.correct();
+        }
         long userIncorrect = userAnswered - userCorrect;
         QuestionStatsResponse.ScopeStats user = new QuestionStatsResponse.ScopeStats(
                 userAnswered,
@@ -188,53 +189,51 @@ public class StatisticsService {
 
     private List<String> myBankCategories(String username) {
         if (accessControlService.hasGlobalBankAccess(username)) {
-            return questionRepository.findDistinctCategories();
+            return nullToEmpty(questionRepository.findDistinctCategories());
         }
         Set<String> allowed = accessControlService.allowedBankCodes(username);
-        if (allowed.isEmpty()) {
+        if (allowed == null || allowed.isEmpty()) {
             return List.of();
         }
-        return questionRepository.findDistinctCategoriesByExamTypeCodeIn(allowed);
+        return nullToEmpty(questionRepository.findDistinctCategoriesByExamTypeCodeIn(allowed));
     }
 
     private static List<StatsOverviewResponse.CategoryStats> byCategory(
-            List<SessionItem> freeAnswered,
-            List<MockExamAttemptItem> mockAnswered,
-            List<ReviewSessionItem> reviewAnswered,
+            List<StatsProjections.CategoryAggregate> freeByCat,
+            List<StatsProjections.CategoryAggregate> mockByCat,
+            List<StatsProjections.CategoryAggregate> reviewByCat,
             List<String> baseCategories) {
 
         Map<String, CategoryAcc> acc = new LinkedHashMap<>();
         for (String category : baseCategories) {
             acc.computeIfAbsent(categoryKey(category), k -> new CategoryAcc(categoryDisplay(category)));
         }
-        for (SessionItem item : freeAnswered) {
-            String category = item.getQuestion() == null ? null : item.getQuestion().getCategory();
-            add(acc, category, Boolean.TRUE.equals(item.getIsCorrect()));
-        }
-        for (MockExamAttemptItem item : mockAnswered) {
-            add(acc, item.getCategory(), Boolean.TRUE.equals(item.getIsCorrect()));
-        }
-        for (ReviewSessionItem item : reviewAnswered) {
-            String category = item.getQuestion() == null ? null : item.getQuestion().getCategory();
-            add(acc, category, Boolean.TRUE.equals(item.getIsCorrect()));
-        }
+        addAllCategories(acc, freeByCat);
+        addAllCategories(acc, mockByCat);
+        addAllCategories(acc, reviewByCat);
 
         return acc.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .map(entry -> {
-                    CategoryAcc acc2 = entry.getValue();
+                    CategoryAcc c = entry.getValue();
                     return new StatsOverviewResponse.CategoryStats(
-                            acc2.display,
-                            acc2.answered,
-                            acc2.correct,
-                            pct(acc2.correct, acc2.answered));
+                            c.display,
+                            c.answered,
+                            c.correct,
+                            pct(c.correct, c.answered));
                 })
                 .toList();
     }
 
-    private static void add(Map<String, CategoryAcc> acc, String category, boolean correct) {
-        acc.computeIfAbsent(categoryKey(category), k -> new CategoryAcc(categoryDisplay(category)))
-                .add(correct);
+    private static void addAllCategories(Map<String, CategoryAcc> acc,
+                                         List<StatsProjections.CategoryAggregate> rows) {
+        for (StatsProjections.CategoryAggregate row : rows) {
+            if (row == null || row.answered() <= 0) {
+                continue;
+            }
+            acc.computeIfAbsent(categoryKey(row.category()), k -> new CategoryAcc(categoryDisplay(row.category())))
+                    .add(row.answered(), row.correct());
+        }
     }
 
     private static String categoryKey(String category) {
@@ -249,20 +248,14 @@ public class StatisticsService {
     // --- Desglose por usuario (vista global) ---------------------------------
 
     private static List<StatsOverviewResponse.UserStats> byUser(
-            List<SessionItem> freeAnswered,
-            List<MockExamAttemptItem> mockAnswered,
-            List<ReviewSessionItem> reviewAnswered) {
+            List<StatsProjections.UserAggregate> freeByUser,
+            List<StatsProjections.UserAggregate> mockByUser,
+            List<StatsProjections.UserAggregate> reviewByUser) {
 
         Map<String, UserAcc> acc = new LinkedHashMap<>();
-        for (SessionItem item : freeAnswered) {
-            addUser(acc, item.getSession().getUser(), Boolean.TRUE.equals(item.getIsCorrect()));
-        }
-        for (MockExamAttemptItem item : mockAnswered) {
-            addUser(acc, item.getAttempt().getUser(), Boolean.TRUE.equals(item.getIsCorrect()));
-        }
-        for (ReviewSessionItem item : reviewAnswered) {
-            addUser(acc, item.getSession().getUser(), Boolean.TRUE.equals(item.getIsCorrect()));
-        }
+        addAllUsers(acc, freeByUser);
+        addAllUsers(acc, mockByUser);
+        addAllUsers(acc, reviewByUser);
 
         return acc.values().stream()
                 .sorted(Comparator.comparingLong(UserAcc::answered).reversed()
@@ -276,34 +269,44 @@ public class StatisticsService {
                 .toList();
     }
 
-    private static void addUser(Map<String, UserAcc> acc, AppUser user, boolean correct) {
-        if (user == null || user.getUsername() == null) {
-            return;
+    private static void addAllUsers(Map<String, UserAcc> acc, List<StatsProjections.UserAggregate> rows) {
+        for (StatsProjections.UserAggregate row : rows) {
+            if (row == null || row.username() == null || row.answered() <= 0) {
+                continue;
+            }
+            acc.computeIfAbsent(row.username(), k -> new UserAcc(row.username(), row.displayName()))
+                    .add(row.answered(), row.correct());
         }
-        acc.computeIfAbsent(user.getUsername(), k -> new UserAcc(user))
-                .add(correct);
     }
 
     // --- Helpers -------------------------------------------------------------
 
-    private static List<MockExamAttemptItem> finishedOnly(List<MockExamAttemptItem> items) {
-        return items.stream()
-                .filter(item -> item.getAttempt() != null
-                        && item.getAttempt().isFinished()
-                        && item.getCorrectLetter() != null)
-                .toList();
+    private static long sumAnswered(List<StatsProjections.CategoryAggregate> rows) {
+        long sum = 0L;
+        for (StatsProjections.CategoryAggregate row : rows) {
+            if (row != null) {
+                sum += row.answered();
+            }
+        }
+        return sum;
     }
 
-    private static long countCorrect(List<SessionItem> items) {
-        return items.stream().filter(item -> Boolean.TRUE.equals(item.getIsCorrect())).count();
+    private static long sumCorrect(List<StatsProjections.CategoryAggregate> rows) {
+        long sum = 0L;
+        for (StatsProjections.CategoryAggregate row : rows) {
+            if (row != null) {
+                sum += row.correct();
+            }
+        }
+        return sum;
     }
 
-    private static long countCorrectMock(List<MockExamAttemptItem> items) {
-        return items.stream().filter(item -> Boolean.TRUE.equals(item.getIsCorrect())).count();
+    private static <T> List<T> nullToEmpty(List<T> list) {
+        return list == null ? List.of() : list;
     }
 
-    private static long countCorrectReview(List<ReviewSessionItem> items) {
-        return items.stream().filter(item -> Boolean.TRUE.equals(item.getIsCorrect())).count();
+    private static StatsProjections.CountAggregate zeroIfNull(StatsProjections.CountAggregate agg) {
+        return agg == null ? new StatsProjections.CountAggregate(0L, 0L) : agg;
     }
 
     private static double pct(long correct, long answered) {
@@ -319,11 +322,9 @@ public class StatisticsService {
             this.display = display;
         }
 
-        private void add(boolean isCorrect) {
-            answered++;
-            if (isCorrect) {
-                correct++;
-            }
+        private void add(long answeredDelta, long correctDelta) {
+            this.answered += answeredDelta;
+            this.correct += correctDelta;
         }
     }
 
@@ -333,11 +334,9 @@ public class StatisticsService {
         private long answered;
         private long correct;
 
-        private UserAcc(AppUser user) {
-            this.username = user.getUsername();
-            this.displayName = user.getDisplayName() == null || user.getDisplayName().isBlank()
-                    ? user.getUsername()
-                    : user.getDisplayName();
+        private UserAcc(String username, String displayName) {
+            this.username = username;
+            this.displayName = displayName == null || displayName.isBlank() ? username : displayName;
         }
 
         private String displayName() {
@@ -348,11 +347,9 @@ public class StatisticsService {
             return answered;
         }
 
-        private void add(boolean isCorrect) {
-            answered++;
-            if (isCorrect) {
-                correct++;
-            }
+        private void add(long answeredDelta, long correctDelta) {
+            this.answered += answeredDelta;
+            this.correct += correctDelta;
         }
     }
 }

@@ -12,6 +12,12 @@ import java.util.Optional;
 @Repository
 public interface MockExamRepository extends JpaRepository<MockExam, Long> {
 
+    @Query("SELECT m FROM MockExam m JOIN FETCH m.examType ORDER BY m.title")
+    List<MockExam> findAllSummaries();
+
+    @Query("SELECT m FROM MockExam m JOIN FETCH m.examType WHERE m.examType.code IN (:codes) ORDER BY m.title")
+    List<MockExam> findSummariesByExamTypeCodeIn(Collection<String> codes);
+
     @Query("SELECT DISTINCT m FROM MockExam m " +
            "JOIN FETCH m.examType " +
            "LEFT JOIN FETCH m.questions " +
@@ -24,7 +30,7 @@ public interface MockExamRepository extends JpaRepository<MockExam, Long> {
            "WHERE m.examType.code IN (:codes) ORDER BY m.title")
     List<MockExam> findByExamTypeCodeInWithQuestions(Collection<String> codes);
 
-    @Query("SELECT m FROM MockExam m " +
+    @Query("SELECT DISTINCT m FROM MockExam m " +
            "JOIN FETCH m.examType " +
            "LEFT JOIN FETCH m.questions mq " +
            "LEFT JOIN FETCH mq.question " +
@@ -33,4 +39,7 @@ public interface MockExamRepository extends JpaRepository<MockExam, Long> {
 
     @Query("SELECT COUNT(q) FROM MockExamQuestion q WHERE q.question.id = :questionId")
     long countByQuestionId(Long questionId);
+
+    @Query("UPDATE MockExam m SET m.questionCount = m.questionCount - 1 WHERE m.id = :mockExamId AND m.questionCount > 0")
+    int decrementQuestionCount(Long mockExamId);
 }

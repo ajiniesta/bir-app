@@ -8,6 +8,7 @@ import io.micronaut.data.jpa.repository.JpaRepository;
 import io.micronaut.data.model.Page;
 import io.micronaut.data.model.Pageable;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -26,31 +27,19 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
     List<Question> findByExamTypeCode(String examTypeCode);
 
     @EntityGraph(attributePaths = {"examType", "answerOptions"})
-    List<Question> findByExamTypeCodeIn(java.util.Collection<String> examTypeCodes);
+    List<Question> findByExamTypeCodeIn(Collection<String> examTypeCodes);
 
     List<Question> findByCategoryIgnoreCase(String category);
 
     @EntityGraph(attributePaths = {"examType", "answerOptions"})
-    List<Question> findByIdIn(java.util.Collection<Long> ids);
+    List<Question> findByIdIn(Collection<Long> ids);
 
-    /**
-     * Enunciados de un banco, para detectar duplicados al importar. Se compara
-     * en memoria con el texto normalizado, así que basta con traer los textos.
-     */
     @Query("SELECT q.text FROM Question q WHERE q.examType.id = :examTypeId AND q.text IS NOT NULL")
     List<String> findTextsByExamTypeId(Long examTypeId);
 
-    /**
-     * Preguntas de un banco (sin cargar sus opciones), para detectar duplicados
-     * al importar y poder fusionar nuevas tags si la pregunta ya existía.
-     */
     @Query("SELECT q FROM Question q WHERE q.examType.id = :examTypeId AND q.text IS NOT NULL")
     List<Question> findByExamTypeId(Long examTypeId);
 
-    /**
-     * Todas las preguntas con sus opciones y su banco. La usa la limpieza de
-     * duplicados, que compara enunciados y opciones en memoria.
-     */
     @Query("SELECT DISTINCT q FROM Question q JOIN FETCH q.examType e " +
            "LEFT JOIN FETCH q.answerOptions " +
            "WHERE (:examType = '' OR e.code = :examType) ORDER BY q.id")
@@ -59,20 +48,85 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
     @Query("SELECT DISTINCT q.category FROM Question q WHERE q.category IS NOT NULL AND q.category <> '' ORDER BY q.category")
     List<String> findDistinctCategories();
 
-    /** Categorías existentes en un conjunto de bancos (las visibles para un USER). */
     @Query("SELECT DISTINCT q.category FROM Question q " +
            "WHERE q.category IS NOT NULL AND q.category <> '' AND q.examType.code IN (:examTypeCodes) " +
            "ORDER BY q.category")
-    List<String> findDistinctCategoriesByExamTypeCodeIn(java.util.Collection<String> examTypeCodes);
+    List<String> findDistinctCategoriesByExamTypeCodeIn(Collection<String> examTypeCodes);
 
     @Query("SELECT DISTINCT q.tag FROM Question q WHERE q.tag IS NOT NULL AND q.tag <> '' ORDER BY q.tag")
     List<String> findDistinctTags();
 
+    // --- Consultas ligeras de filtros y pools jugables (0 JOIN con answer_option) ---
+
+    @Query("SELECT DISTINCT q.category FROM Question q " +
+           "WHERE q.hasCorrectOption = true AND q.category IS NOT NULL AND q.category <> '' ORDER BY q.category")
+    List<String> findPlayableDistinctCategories();
+
+    @Query("SELECT DISTINCT q.category FROM Question q " +
+           "WHERE q.examType.id = :examTypeId AND q.hasCorrectOption = true " +
+           "AND q.category IS NOT NULL AND q.category <> '' ORDER BY q.category")
+    List<String> findPlayableDistinctCategoriesByExamTypeId(Long examTypeId);
+
+    @Query("SELECT DISTINCT q.category FROM Question q " +
+           "WHERE q.examType.code IN (:examTypeCodes) AND q.hasCorrectOption = true " +
+           "AND q.category IS NOT NULL AND q.category <> '' ORDER BY q.category")
+    List<String> findPlayableDistinctCategoriesByExamTypeCodeIn(Collection<String> examTypeCodes);
+
+    @Query("SELECT DISTINCT q.tag FROM Question q " +
+           "WHERE q.hasCorrectOption = true AND q.tag IS NOT NULL AND q.tag <> ''")
+    List<String> findPlayableDistinctRawTags();
+
+    @Query("SELECT DISTINCT q.tag FROM Question q " +
+           "WHERE q.examType.id = :examTypeId AND q.hasCorrectOption = true " +
+           "AND q.tag IS NOT NULL AND q.tag <> ''")
+    List<String> findPlayableDistinctRawTagsByExamTypeId(Long examTypeId);
+
+    @Query("SELECT DISTINCT q.tag FROM Question q " +
+           "WHERE q.examType.code IN (:examTypeCodes) AND q.hasCorrectOption = true " +
+           "AND q.tag IS NOT NULL AND q.tag <> ''")
+    List<String> findPlayableDistinctRawTagsByExamTypeCodeIn(Collection<String> examTypeCodes);
+
+    @Query("""
+            SELECT q.id FROM Question q
+            WHERE q.hasCorrectOption = true
+              AND (:categoryLower = '' OR LOWER(q.category) = :categoryLower)
+              AND (:tagNorm = '' OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tagNorm) = true)
+            """)
+    List<Long> findAllPlayableIds(String categoryLower, String tagNorm);
+
+    @Query("""
+            SELECT q.id FROM Question q
+            WHERE q.examType.id = :examTypeId
+              AND q.hasCorrectOption = true
+              AND (:categoryLower = '' OR LOWER(q.category) = :categoryLower)
+              AND (:tagNorm = '' OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tagNorm) = true)
+            """)
+    List<Long> findPlayableIdsByExamTypeId(Long examTypeId, String categoryLower, String tagNorm);
+
+    @Query("""
+            SELECT q.id FROM Question q
+            WHERE q.examType.code IN (:examTypeCodes)
+              AND q.hasCorrectOption = true
+              AND (:categoryLower = '' OR LOWER(q.category) = :categoryLower)
+              AND (:tagNorm = '' OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tagNorm) = true)
+            """)
+    List<Long> findPlayableIdsByExamTypeCodeIn(Collection<String> examTypeCodes, String categoryLower, String tagNorm);
+
+    @Query("""
+            SELECT q.id FROM Question q
+            WHERE q.examType.id = :examTypeId
+              AND q.hasCorrectOption = true
+              AND (:filterCategories = false OR LOWER(TRIM(q.category)) IN (:categoriesLower))
+              AND (:tagsDelimited = '' OR FUNCTION('bir_question_overlaps_tags', q.tagsNorm, :tagsDelimited) = true)
+            """)
+    List<Long> findPlayableIdsForReview(Long examTypeId,
+                                        boolean filterCategories,
+                                        Collection<String> categoriesLower,
+                                        String tagsDelimited);
+
     /**
-     * Búsqueda paginada por banco, categoría, tag y texto del enunciado. Los
-     * filtros vacíos ({@code ""}) no filtran; {@code __NONE__} como categoría o
-     * tag busca las preguntas sin categoría/tag. El texto se compara sin
-     * mayúsculas ni acentos.
+     * Búsqueda paginada optimizada sobre índices GIN (text_norm gin_trgm_ops y tags_norm).
+     * Cortocircuita cuando pattern es vacío ("") para no evaluar LIKE ni descomprimir TEXT.
      */
     @Query(value = """
             SELECT q FROM Question q JOIN FETCH q.examType e
@@ -82,9 +136,8 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             ORDER BY q.id DESC
             """,
             countQuery = """
@@ -95,9 +148,8 @@ public interface QuestionRepository extends JpaRepository<Question, Long> {
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             """)
     Page<Question> search(String examType, String category, String tag, String text, Pageable pageable);
 }

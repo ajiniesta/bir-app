@@ -4,6 +4,7 @@ import bir.app.api.dto.AnswerRequest;
 import bir.app.api.dto.CreateFreeSessionRequest;
 import bir.app.api.dto.FreeSessionResponse;
 import bir.app.api.dto.QuizStatsResponse;
+import bir.app.api.dto.StatsProjections;
 import bir.app.api.entity.ExamType;
 import bir.app.api.entity.FreeSession;
 import bir.app.api.entity.Question;
@@ -31,7 +32,10 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -82,18 +86,17 @@ class FreeSessionServiceTest {
     }
 
     @Test
-    @DisplayName("crea una partida filtrando por categoría y tag")
+    @DisplayName("crea una partida filtrando por categoría y tag sobre IDs jugables y guarda snapshot en SessionItem")
     void createFiltersByCategoryAndTag() {
         ExamType examType = TestData.examType(1L, "MIR", "MIR");
         Question match = question(1L, examType, "Anatomía", "Tema 1");
-        Question otherTag = question(2L, examType, "Anatomía", "Tema 2");
-        Question otherCategory = question(3L, examType, "Fisiología", "Tema 1");
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(examType));
-        when(questionRepository.findByExamTypeCode("MIR"))
-                .thenReturn(List.of(match, otherTag, otherCategory));
+        when(questionRepository.findPlayableIdsByExamTypeId(1L, "anatomía", "tema 1"))
+                .thenReturn(List.of(1L));
+        when(questionRepository.findByIdIn(anyCollection())).thenReturn(List.of(match));
         stubSavedSession();
 
         FreeSessionResponse response = service.create("demo",
@@ -110,13 +113,13 @@ class FreeSessionServiceTest {
     void createMatchesQuestionWithMultipleTags() {
         ExamType examType = TestData.examType(1L, "MIR", "MIR");
         Question multiTagged = question(1L, examType, "Anatomía", "Tema 1, Cardiología, Fisiología");
-        Question other = question(2L, examType, "Anatomía", "Tema 10, Neurología");
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(examType));
-        when(questionRepository.findByExamTypeCode("MIR"))
-                .thenReturn(List.of(multiTagged, other));
+        when(questionRepository.findPlayableIdsByExamTypeId(1L, "", "cardiología"))
+                .thenReturn(List.of(1L));
+        when(questionRepository.findByIdIn(anyCollection())).thenReturn(List.of(multiTagged));
         stubSavedSession();
 
         FreeSessionResponse response = service.create("demo",
@@ -141,7 +144,9 @@ class FreeSessionServiceTest {
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(examType));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(pool);
+        when(questionRepository.findPlayableIdsByExamTypeId(1L, "", ""))
+                .thenReturn(List.of(1L, 2L, 3L));
+        when(questionRepository.findByIdIn(anyCollection())).thenReturn(pool);
         stubSavedSession();
 
         FreeSessionResponse response = service.create("demo",
@@ -182,7 +187,7 @@ class FreeSessionServiceTest {
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("No tienes acceso al banco");
 
-        verify(questionRepository, never()).findByExamTypeCode(any());
+        verify(questionRepository, never()).findPlayableIdsByExamTypeId(any(), anyString(), anyString());
     }
 
     @Test
@@ -194,7 +199,9 @@ class FreeSessionServiceTest {
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(false);
         when(accessControlService.allowedBankCodes("demo")).thenReturn(Set.of("MIR"));
-        when(questionRepository.findByExamTypeCodeIn(anySet())).thenReturn(List.of(question));
+        when(questionRepository.findPlayableIdsByExamTypeCodeIn(anySet(), eq(""), eq("")))
+                .thenReturn(List.of(1L));
+        when(questionRepository.findByIdIn(anyCollection())).thenReturn(List.of(question));
         stubSavedSession();
 
         FreeSessionResponse response = service.create("demo",
@@ -204,22 +211,26 @@ class FreeSessionServiceTest {
     }
 
     @Test
-    @DisplayName("excluye las preguntas invalidadas (sin respuesta correcta) del modo libre")
+    @DisplayName("las preguntas invalidadas tienen hasCorrectOption=false y el pool SQL solo devuelve IDs jugables")
     void createExcludesInvalidatedQuestionsFromPool() {
         ExamType examType = TestData.examType(1L, "MIR", "MIR");
         Question valid = question(1L, examType, "Anatomía", "Tema 1");
         Question invalidated = TestData.question(2L, "Pregunta invalidada", examType,
                 TestData.option("A", "Opción A", false),
                 TestData.option("B", "Opción B", false));
-        invalidated.setCategory("Anatomía");
-        invalidated.setTag("Tema 1");
+
+        assertThat(valid.isHasCorrectOption()).isTrue();
+        assertThat(valid.getCorrectLetter()).isEqualTo("A");
+        assertThat(invalidated.isHasCorrectOption()).isFalse();
+        assertThat(invalidated.getCorrectLetter()).isNull();
 
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(examType));
-        when(questionRepository.findByExamTypeCode("MIR"))
-                .thenReturn(List.of(valid, invalidated));
+        when(questionRepository.findPlayableIdsByExamTypeId(1L, "anatomía", "tema 1"))
+                .thenReturn(List.of(1L));
+        when(questionRepository.findByIdIn(anyCollection())).thenReturn(List.of(valid));
         stubSavedSession();
 
         FreeSessionResponse response = service.create("demo",
@@ -233,12 +244,12 @@ class FreeSessionServiceTest {
     @DisplayName("falla si el filtro no deja ninguna pregunta")
     void createWithoutMatchingQuestions() {
         ExamType examType = TestData.examType(1L, "MIR", "MIR");
-        Question question = question(1L, examType, "Anatomía", null);
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(examType));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(question));
+        when(questionRepository.findPlayableIdsByExamTypeId(1L, "pediatría", ""))
+                .thenReturn(List.of());
 
         assertThatThrownBy(() -> service.create("demo",
                 new CreateFreeSessionRequest("MIR", "Pediatría", null, 5)))
@@ -285,7 +296,7 @@ class FreeSessionServiceTest {
         assertThat(item.explanation()).isEqualTo("Explicación 1");
         assertThat(response.finished()).isTrue();
         verify(freeSessionRepository).save(session);
-        verify(userQuestionStatusService).recordAnswer(session.getUser(), item.questionId() == null ? null : session.getItems().get(0).getQuestion(), false);
+        verify(userQuestionStatusService).recordAnswer(session.getUser(), session.getItems().get(0).getQuestion(), false);
     }
 
     @Test
@@ -354,28 +365,17 @@ class FreeSessionServiceTest {
     }
 
     @Test
-    @DisplayName("calcula las estadísticas propias y globales con porcentaje")
+    @DisplayName("calcula las estadísticas propias y globales con porcentaje mediante GROUP BY SQL")
     void calculatesQuizStats() {
-        ExamType examType = TestData.examType(1L, "MIR", "MIR");
-        Question question = question(1L, examType, null, null);
-        SessionItem correct = new SessionItem();
-        correct.setQuestion(question);
-        correct.setPosition(1);
-        correct.setAnsweredAt(LocalDateTime.now());
-        correct.setIsCorrect(true);
-        SessionItem wrong = new SessionItem();
-        wrong.setQuestion(question);
-        wrong.setPosition(2);
-        wrong.setAnsweredAt(LocalDateTime.now());
-        wrong.setIsCorrect(false);
-        List<SessionItem> answered = List.of(correct, wrong);
+        List<StatsProjections.ExamTypeAggregate> aggregated = List.of(
+                new StatsProjections.ExamTypeAggregate("MIR", "MIR", 2L, 1L));
 
         when(freeSessionRepository.countByUserUsername("demo")).thenReturn(2L);
-        when(sessionItemRepository.findAnsweredByUsername("demo")).thenReturn(answered);
+        when(sessionItemRepository.aggregateByExamTypeForUsername("demo")).thenReturn(aggregated);
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(freeSessionRepository.countDistinctUsers()).thenReturn(3L);
         when(freeSessionRepository.count()).thenReturn(5L);
-        when(sessionItemRepository.findAllAnswered()).thenReturn(answered);
+        when(sessionItemRepository.aggregateByExamTypeGlobal()).thenReturn(aggregated);
 
         QuizStatsResponse response = service.stats("demo");
 
@@ -397,21 +397,15 @@ class FreeSessionServiceTest {
     @Test
     @DisplayName("un USER no recibe el resumen global")
     void userDoesNotReceiveGlobalStats() {
-        ExamType examType = TestData.examType(1L, "EIT", "EIR");
-        SessionItem item = new SessionItem();
-        item.setQuestion(question(1L, examType, null, null));
-        item.setPosition(1);
-        item.setAnsweredAt(LocalDateTime.now());
-        item.setIsCorrect(true);
-
         when(freeSessionRepository.countByUserUsername("demo")).thenReturn(1L);
-        when(sessionItemRepository.findAnsweredByUsername("demo")).thenReturn(List.of(item));
+        when(sessionItemRepository.aggregateByExamTypeForUsername("demo")).thenReturn(List.of(
+                new StatsProjections.ExamTypeAggregate("EIR", "EIR", 1L, 1L)));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(false);
 
         QuizStatsResponse response = service.stats("demo");
 
         assertThat(response.mine().answered()).isEqualTo(1);
         assertThat(response.global()).isNull();
-        verify(sessionItemRepository, never()).findAllAnswered();
+        verify(sessionItemRepository, never()).aggregateByExamTypeGlobal();
     }
 }

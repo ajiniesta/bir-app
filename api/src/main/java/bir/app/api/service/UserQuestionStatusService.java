@@ -204,7 +204,7 @@ public class UserQuestionStatusService {
         String categoryFilter = normalize(category);
         String tagFilter = normalize(tag);
         String text = normalizeSearch(q);
-        String pattern = "%" + text + "%";
+        String pattern = text.isEmpty() ? "" : "%" + text + "%";
         List<QuestionLearningStatus> statuses = resolveStatuses(statusFilter);
 
         boolean globalAccess = accessControlService.hasGlobalBankAccess(username);

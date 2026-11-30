@@ -33,6 +33,9 @@ public class MockExam {
     @JoinColumn(name = "created_by")
     private AppUser createdBy;
 
+    @Column(name = "question_count", nullable = false)
+    private int questionCount;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -47,6 +50,9 @@ public class MockExam {
     protected void onCreate() {
         createdAt = LocalDateTime.now();
         updatedAt = LocalDateTime.now();
+        if (questions != null && !questions.isEmpty()) {
+            questionCount = questions.size();
+        }
     }
 
     @PreUpdate
@@ -69,9 +75,15 @@ public class MockExam {
     public AppUser getCreatedBy() { return createdBy; }
     public void setCreatedBy(AppUser createdBy) { this.createdBy = createdBy; }
 
+    public int getQuestionCount() { return questionCount; }
+    public void setQuestionCount(int questionCount) { this.questionCount = questionCount; }
+
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
 
     public List<MockExamQuestion> getQuestions() { return questions; }
-    public void setQuestions(List<MockExamQuestion> questions) { this.questions = questions; }
+    public void setQuestions(List<MockExamQuestion> questions) {
+        this.questions = questions;
+        this.questionCount = questions == null ? 0 : questions.size();
+    }
 }

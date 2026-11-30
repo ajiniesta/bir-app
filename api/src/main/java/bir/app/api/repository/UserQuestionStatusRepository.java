@@ -26,6 +26,9 @@ public interface UserQuestionStatusRepository extends JpaRepository<UserQuestion
     @Query("SELECT uqs.question.id FROM UserQuestionStatus uqs WHERE uqs.user.username = :username AND uqs.status IN (:statuses)")
     List<Long> findQuestionIdsByUsernameAndStatusIn(String username, Collection<QuestionLearningStatus> statuses);
 
+    @Query("SELECT uqs.question.id FROM UserQuestionStatus uqs WHERE uqs.user.id = :userId AND uqs.status IN (:statuses)")
+    List<Long> findQuestionIdsByUserIdAndStatusIn(Long userId, Collection<QuestionLearningStatus> statuses);
+
     @Query("SELECT uqs FROM UserQuestionStatus uqs JOIN FETCH uqs.user JOIN FETCH uqs.question WHERE uqs.question.id IN (:questionIds)")
     List<UserQuestionStatus> findByQuestionIdIn(Collection<Long> questionIds);
 
@@ -41,9 +44,8 @@ public interface UserQuestionStatusRepository extends JpaRepository<UserQuestion
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             ORDER BY uqs.updatedAt DESC, q.id DESC
             """,
             countQuery = """
@@ -58,9 +60,8 @@ public interface UserQuestionStatusRepository extends JpaRepository<UserQuestion
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             """)
     Page<UserQuestionStatus> searchAllByUsernameAndStatuses(
             String username,
@@ -84,9 +85,8 @@ public interface UserQuestionStatusRepository extends JpaRepository<UserQuestion
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             ORDER BY uqs.updatedAt DESC, q.id DESC
             """,
             countQuery = """
@@ -102,9 +102,8 @@ public interface UserQuestionStatusRepository extends JpaRepository<UserQuestion
                    OR q.category = :category)
               AND (:tag = ''
                    OR (:tag = '__NONE__' AND (q.tag IS NULL OR q.tag = ''))
-                   OR q.tag = :tag
-                   OR LOWER(CONCAT(', ', q.tag, ', ')) LIKE LOWER(CONCAT('%, ', :tag, ', %')))
-              AND LOWER(FUNCTION('translate', q.text, 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunAEIOUUN')) LIKE :text
+                   OR FUNCTION('bir_question_has_tag', q.tagsNorm, :tag) = true)
+              AND (:text = '' OR q.textNorm LIKE :text)
             """)
     Page<UserQuestionStatus> searchByUsernameAndStatuses(
             String username,

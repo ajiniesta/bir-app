@@ -234,8 +234,8 @@ class MockExamServiceTest {
         List<MockExamSummaryResponse> result = service.listFor("demo");
 
         assertThat(result).isEmpty();
-        verify(mockExamRepository, never()).findAllWithQuestions();
-        verify(attemptRepository, never()).findByUsername("demo");
+        verify(mockExamRepository, never()).findAllSummaries();
+        verify(attemptRepository, never()).findSummariesByUsername("demo");
     }
 
     @Test
@@ -246,8 +246,8 @@ class MockExamServiceTest {
                 TestData.question(1L, "Pregunta", examType, TestData.option("A", "A", true)));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(false);
         when(accessControlService.allowedBankCodes("demo")).thenReturn(Set.of("MIR"));
-        when(mockExamRepository.findByExamTypeCodeInWithQuestions(Set.of("MIR"))).thenReturn(List.of(exam));
-        when(attemptRepository.findByUsername("demo")).thenReturn(List.of());
+        when(mockExamRepository.findSummariesByExamTypeCodeIn(Set.of("MIR"))).thenReturn(List.of(exam));
+        when(attemptRepository.findSummariesByUsername("demo")).thenReturn(List.of());
 
         List<MockExamSummaryResponse> result = service.listFor("demo");
 
@@ -262,11 +262,11 @@ class MockExamServiceTest {
     @DisplayName("ADMIN ve todos los simulacros")
     void listForAdmin() {
         when(accessControlService.hasGlobalBankAccess("admin")).thenReturn(true);
-        when(mockExamRepository.findAllWithQuestions()).thenReturn(List.of());
+        when(mockExamRepository.findAllSummaries()).thenReturn(List.of());
 
         assertThat(service.listFor("admin")).isEmpty();
 
-        verify(mockExamRepository).findAllWithQuestions();
+        verify(mockExamRepository).findAllSummaries();
     }
 
     @Test

@@ -35,6 +35,9 @@ public class MockExamAttempt {
     @Column(name = "total_questions", nullable = false)
     private Integer totalQuestions;
 
+    @Column(name = "valid_questions", nullable = false)
+    private Integer validQuestions;
+
     @Column(name = "answered_count", nullable = false)
     private Integer answeredCount = 0;
 
@@ -48,6 +51,13 @@ public class MockExamAttempt {
     @PrePersist
     protected void onCreate() {
         startedAt = LocalDateTime.now();
+        if (validQuestions == null) {
+            if (items != null && !items.isEmpty()) {
+                validQuestions = (int) items.stream().filter(i -> i.getCorrectLetter() != null).count();
+            } else {
+                validQuestions = totalQuestions != null ? totalQuestions : 0;
+            }
+        }
     }
 
     public boolean isFinished() {
@@ -70,6 +80,9 @@ public class MockExamAttempt {
 
     public Integer getTotalQuestions() { return totalQuestions; }
     public void setTotalQuestions(Integer totalQuestions) { this.totalQuestions = totalQuestions; }
+
+    public Integer getValidQuestions() { return validQuestions; }
+    public void setValidQuestions(Integer validQuestions) { this.validQuestions = validQuestions; }
 
     public Integer getAnsweredCount() { return answeredCount; }
     public void setAnsweredCount(Integer answeredCount) { this.answeredCount = answeredCount; }

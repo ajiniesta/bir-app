@@ -4,13 +4,13 @@ import bir.app.api.dto.AnswerRequest;
 import bir.app.api.dto.CreateFreeSessionRequest;
 import bir.app.api.dto.FreeSessionResponse;
 import bir.app.api.dto.QuizStatsResponse;
+import bir.app.api.dto.StatsProjections;
 import bir.app.api.entity.*;
 import bir.app.api.exception.ForbiddenException;
 import bir.app.api.repository.ExamTypeRepository;
 import bir.app.api.repository.FreeSessionRepository;
 import bir.app.api.repository.QuestionRepository;
 import bir.app.api.repository.SessionItemRepository;
-import bir.app.api.support.QuestionTagSupport;
 import io.micronaut.core.annotation.Nullable;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
@@ -20,8 +20,9 @@ import java.time.LocalDateTime;
 import java.util.*;
 
 /**
- * Lógica del "modo libre": crear una partida con una serie aleatoria de preguntas,
- * responderlas una a una y calcular estadísticas.
+ * Lógica del "modo libre": selecciona en SQL únicamente los IDs de preguntas
+ * jugables (sin cargar todo el banco ni sus opciones), hidrata solo las N elegidas,
+ * responde una a una sin N+1 y agrega estadísticas en SQL.
  */
 @Singleton
 public class FreeSessionService {
@@ -68,11 +69,20 @@ public class FreeSessionService {
         String category = normalize(request.category());
         String tag = normalize(request.tag());
 
-        List<Question> pool = new ArrayList<>(loadAllowedPool(username, examType, category, tag));
-        Collections.shuffle(pool);
-        int count = Math.min(request.count(), pool.size());
+        List<Long> candidateIds = new ArrayList<>(loadAllowedPoolIds(username, examType, category, tag));
+        Collections.shuffle(candidateIds);
+        int count = Math.min(request.count(), candidateIds.size());
         if (count == 0) {
             throw new IllegalArgumentException("No hay preguntas que coincidan con el filtro seleccionado");
+        }
+
+        List<Long> selectedIds = candidateIds.subList(0, count);
+        Map<Long, Question> byId = new HashMap<>();
+        List<Question> fetched = questionRepository.findByIdIn(selectedIds);
+        if (fetched != null) {
+            for (Question q : fetched) {
+                byId.put(q.getId(), q);
+            }
         }
 
         FreeSession session = new FreeSession();
@@ -81,12 +91,21 @@ public class FreeSessionService {
         session.setCategory(category);
         session.setTag(tag);
         session.setRequestedCount(request.count());
-        for (int i = 0; i < count; i++) {
+
+        int position = 1;
+        for (Long qId : selectedIds) {
+            Question q = byId.get(qId);
+            if (q == null) {
+                continue;
+            }
             SessionItem item = new SessionItem();
             item.setSession(session);
-            item.setQuestion(pool.get(i));
-            item.setPosition(i + 1);
+            item.setQuestion(q);
+            item.setPosition(position++);
             session.getItems().add(item);
+        }
+        if (session.getItems().isEmpty()) {
+            throw new IllegalArgumentException("No hay preguntas que coincidan con el filtro seleccionado");
         }
         return toResponse(freeSessionRepository.save(session));
     }
@@ -135,24 +154,25 @@ public class FreeSessionService {
     @Transactional
     public QuizStatsResponse stats(String username) {
         long sessions = freeSessionRepository.countByUserUsername(username);
-        List<SessionItem> mineAnswered = sessionItemRepository.findAnsweredByUsername(username);
-        long mineAnsweredCount = mineAnswered.size();
-        long mineCorrect = countCorrect(mineAnswered);
+        List<StatsProjections.ExamTypeAggregate> mineRows =
+                nullToEmpty(sessionItemRepository.aggregateByExamTypeForUsername(username));
+        long mineAnsweredCount = sumAnswered(mineRows);
+        long mineCorrect = sumCorrect(mineRows);
         QuizStatsResponse.Mine mine = new QuizStatsResponse.Mine(
                 sessions, mineAnsweredCount, mineCorrect,
-                pct(mineCorrect, mineAnsweredCount), byExamType(mineAnswered));
+                pct(mineCorrect, mineAnsweredCount), toExamTypeAccuracy(mineRows));
 
-        // La actividad del resto de usuarios solo la ve ADMIN/CREATOR.
         QuizStatsResponse.Global global = null;
         if (accessControlService.hasGlobalBankAccess(username)) {
             long users = freeSessionRepository.countDistinctUsers();
             long globalSessions = freeSessionRepository.count();
-            List<SessionItem> allAnswered = sessionItemRepository.findAllAnswered();
-            long globalAnswered = allAnswered.size();
-            long globalCorrect = countCorrect(allAnswered);
+            List<StatsProjections.ExamTypeAggregate> globalRows =
+                    nullToEmpty(sessionItemRepository.aggregateByExamTypeGlobal());
+            long globalAnswered = sumAnswered(globalRows);
+            long globalCorrect = sumCorrect(globalRows);
             global = new QuizStatsResponse.Global(
                     users, globalSessions, globalAnswered, globalCorrect,
-                    pct(globalCorrect, globalAnswered), byExamType(allAnswered));
+                    pct(globalCorrect, globalAnswered), toExamTypeAccuracy(globalRows));
         }
 
         return new QuizStatsResponse(mine, global);
@@ -161,12 +181,13 @@ public class FreeSessionService {
     // --- helpers -------------------------------------------------------------
 
     private FreeSession requireSession(String username, Long sessionId) {
-        FreeSession session = freeSessionRepository.findById(sessionId)
+        FreeSession session = freeSessionRepository.findDetailedById(sessionId)
+                .or(() -> freeSessionRepository.findById(sessionId))
                 .orElseThrow(() -> new NoSuchElementException("Sesión no encontrada: " + sessionId));
         if (!session.getUser().getUsername().equals(username)) {
             throw new NoSuchElementException("Sesión no encontrada: " + sessionId);
         }
-        session.getItems().size(); // fuerza la carga de los items dentro de la transacción
+        session.getItems().size();
         return session;
     }
 
@@ -178,9 +199,15 @@ public class FreeSessionService {
                 .orElseThrow(() -> new NoSuchElementException("Tipo de examen no encontrado: " + examTypeCode));
     }
 
-    private List<Question> loadAllowedPool(String username, ExamType examType, String category, String tag) {
+    private List<Long> loadAllowedPoolIds(String username, ExamType examType, String category, String tag) {
+        String categoryLower = category == null ? "" : category.toLowerCase(Locale.ROOT);
+        String tagNorm = tag == null ? "" : tag.toLowerCase(Locale.ROOT);
+
         if (accessControlService.hasGlobalBankAccess(username)) {
-            return loadPool(examType, category, tag);
+            List<Long> ids = examType == null
+                    ? questionRepository.findAllPlayableIds(categoryLower, tagNorm)
+                    : questionRepository.findPlayableIdsByExamTypeId(examType.getId(), categoryLower, tagNorm);
+            return ids == null ? List.of() : ids;
         }
 
         Set<String> allowed = accessControlService.allowedBankCodes(username);
@@ -189,35 +216,14 @@ public class FreeSessionService {
                     "No tienes ningún banco de preguntas asignado. Contacta con un administrador.");
         }
         if (examType == null) {
-            return filterPool(questionRepository.findByExamTypeCodeIn(allowed), category, tag);
+            List<Long> ids = questionRepository.findPlayableIdsByExamTypeCodeIn(allowed, categoryLower, tagNorm);
+            return ids == null ? List.of() : ids;
         }
         if (!allowed.contains(examType.getCode())) {
             throw new ForbiddenException("No tienes acceso al banco de preguntas: " + examType.getCode());
         }
-        return loadPool(examType, category, tag);
-    }
-
-    private List<Question> loadPool(ExamType examType, String category, String tag) {
-        List<Question> questions = examType == null
-                ? questionRepository.findAll()
-                : questionRepository.findByExamTypeCode(examType.getCode());
-        return filterPool(questions, category, tag);
-    }
-
-    private List<Question> filterPool(List<Question> questions, String category, String tag) {
-        return questions.stream()
-                .filter(FreeSessionService::hasCorrectOption)
-                .filter(q -> category == null
-                        || (q.getCategory() != null && q.getCategory().equalsIgnoreCase(category)))
-                .filter(q -> tag == null
-                        || QuestionTagSupport.containsTag(q.getTag(), tag))
-                .toList();
-    }
-
-    private static boolean hasCorrectOption(Question question) {
-        return question.getAnswerOptions() != null
-                && question.getAnswerOptions().stream()
-                        .anyMatch(o -> Boolean.TRUE.equals(o.getIsCorrect()));
+        List<Long> ids = questionRepository.findPlayableIdsByExamTypeId(examType.getId(), categoryLower, tagNorm);
+        return ids == null ? List.of() : ids;
     }
 
     private static String normalize(String value) {
@@ -250,13 +256,16 @@ public class FreeSessionService {
         List<FreeSessionResponse.Option> options = question.getAnswerOptions().stream()
                 .map(o -> new FreeSessionResponse.Option(o.getLetter(), o.getText()))
                 .toList();
-        String correctLetter = item.isAnswered()
-                ? question.getAnswerOptions().stream()
-                    .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
-                    .map(AnswerOption::getLetter)
-                    .findFirst()
-                    .orElse(null)
-                : null;
+        String correctLetter = null;
+        if (item.isAnswered()) {
+            correctLetter = question.getCorrectLetter() != null
+                    ? question.getCorrectLetter()
+                    : question.getAnswerOptions().stream()
+                            .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
+                            .map(AnswerOption::getLetter)
+                            .findFirst()
+                            .orElse(null);
+        }
         return new FreeSessionResponse.Item(
                 item.getPosition(),
                 question.getId(),
@@ -271,31 +280,37 @@ public class FreeSessionService {
                 correctLetter);
     }
 
-    private List<QuizStatsResponse.ExamTypeAccuracy> byExamType(List<SessionItem> items) {
-        Map<String, long[]> acc = new LinkedHashMap<>();
-        Map<String, String> names = new HashMap<>();
-        for (SessionItem item : items) {
-            ExamType et = item.getQuestion().getExamType();
-            names.putIfAbsent(et.getCode(), et.getName());
-            long[] counts = acc.computeIfAbsent(et.getCode(), k -> new long[2]);
-            counts[0]++;
-            if (Boolean.TRUE.equals(item.getIsCorrect())) {
-                counts[1]++;
-            }
-        }
-        return acc.entrySet().stream()
-                .sorted(Map.Entry.comparingByKey())
-                .map(e -> {
-                    long answered = e.getValue()[0];
-                    long correct = e.getValue()[1];
-                    return new QuizStatsResponse.ExamTypeAccuracy(
-                            e.getKey(), names.get(e.getKey()), answered, correct, pct(correct, answered));
-                })
+    private static List<QuizStatsResponse.ExamTypeAccuracy> toExamTypeAccuracy(
+            List<StatsProjections.ExamTypeAggregate> rows) {
+        return rows.stream()
+                .sorted(Comparator.comparing(StatsProjections.ExamTypeAggregate::code))
+                .map(r -> new QuizStatsResponse.ExamTypeAccuracy(
+                        r.code(), r.name(), r.answered(), r.correct(), pct(r.correct(), r.answered())))
                 .toList();
     }
 
-    private static long countCorrect(List<SessionItem> items) {
-        return items.stream().filter(i -> Boolean.TRUE.equals(i.getIsCorrect())).count();
+    private static long sumAnswered(List<StatsProjections.ExamTypeAggregate> rows) {
+        long sum = 0L;
+        for (StatsProjections.ExamTypeAggregate r : rows) {
+            if (r != null) {
+                sum += r.answered();
+            }
+        }
+        return sum;
+    }
+
+    private static long sumCorrect(List<StatsProjections.ExamTypeAggregate> rows) {
+        long sum = 0L;
+        for (StatsProjections.ExamTypeAggregate r : rows) {
+            if (r != null) {
+                sum += r.correct();
+            }
+        }
+        return sum;
+    }
+
+    private static <T> List<T> nullToEmpty(List<T> list) {
+        return list == null ? List.of() : list;
     }
 
     private static double pct(long correct, long answered) {

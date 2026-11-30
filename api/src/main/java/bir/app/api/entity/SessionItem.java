@@ -23,6 +23,17 @@ public class SessionItem {
     private FreeSession session;
 
     @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id")
+    private AppUser user;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "exam_type_id")
+    private ExamType examType;
+
+    @Column(length = 100)
+    private String category;
+
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "question_id", nullable = false)
     private Question question;
 
@@ -46,10 +57,30 @@ public class SessionItem {
     public void setId(Long id) { this.id = id; }
 
     public FreeSession getSession() { return session; }
-    public void setSession(FreeSession session) { this.session = session; }
+    public void setSession(FreeSession session) {
+        this.session = session;
+        if (session != null && session.getUser() != null) {
+            this.user = session.getUser();
+        }
+    }
+
+    public AppUser getUser() { return user; }
+    public void setUser(AppUser user) { this.user = user; }
+
+    public ExamType getExamType() { return examType; }
+    public void setExamType(ExamType examType) { this.examType = examType; }
+
+    public String getCategory() { return category; }
+    public void setCategory(String category) { this.category = category; }
 
     public Question getQuestion() { return question; }
-    public void setQuestion(Question question) { this.question = question; }
+    public void setQuestion(Question question) {
+        this.question = question;
+        if (question != null) {
+            this.examType = question.getExamType();
+            this.category = question.getCategory();
+        }
+    }
 
     public Integer getPosition() { return position; }
     public void setPosition(Integer position) { this.position = position; }

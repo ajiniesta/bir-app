@@ -36,6 +36,10 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -160,29 +164,28 @@ class ReviewSessionServiceTest {
                 .isInstanceOf(ForbiddenException.class)
                 .hasMessageContaining("No tienes acceso al banco");
 
-        verify(questionRepository, never()).findByExamTypeCode(any());
+        verify(questionRepository, never()).findPlayableIdsForReview(any(), anyBoolean(), anyCollection(), anyString());
     }
 
     @Test
-    @DisplayName("crea un repaso filtrando por múltiples categorías y múltiples tags, excluyendo invalidadas, con 1 ítem inicial ocultando respuesta correcta y explicación")
+    @DisplayName("crea un repaso filtrando IDs en SQL por múltiples categorías y múltiples tags, e hidrata solo el primer ítem")
     void createFiltersByMultipleCategoriesAndTagsAndStartsWithOneItem() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
         Question match1 = question(1L, mir, "Anatomía", "Tema 1, Huesos");
         Question match2 = question(2L, mir, "Fisiología", "Corazón, Tema 2");
-        Question wrongCategory = question(3L, mir, "Pediatría", "Tema 1");
-        Question wrongTag = question(4L, mir, "Anatomía", "Neurología");
-        Question invalidated = TestData.question(5L, "Pregunta invalidada", mir,
-                TestData.option("A", "Opción A", false),
-                TestData.option("B", "Opción B", false));
-        invalidated.setCategory("Anatomía");
-        invalidated.setTag("Tema 1");
 
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(mir));
-        when(questionRepository.findByExamTypeCode("MIR"))
-                .thenReturn(List.of(match1, match2, wrongCategory, wrongTag, invalidated));
+        when(questionRepository.findPlayableIdsForReview(
+                eq(1L),
+                eq(true),
+                eq(List.of("anatomía", "fisiología")),
+                eq("tema 1\ntema 2")))
+                .thenReturn(List.of(1L, 2L));
+        lenient().when(questionRepository.findById(1L)).thenReturn(Optional.of(match1));
+        lenient().when(questionRepository.findById(2L)).thenReturn(Optional.of(match2));
         stubSavedSession();
 
         ReviewSessionResponse response = service.create("demo",
@@ -216,12 +219,13 @@ class ReviewSessionServiceTest {
     @DisplayName("create falla si ninguna pregunta cumple el filtro seleccionado")
     void createThrowsWhenNoQuestionsMatchFilter() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
-        Question q1 = question(1L, mir, "Anatomía", "Tema 1");
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(mir));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1));
+        when(questionRepository.findPlayableIdsForReview(
+                eq(1L), eq(true), eq(List.of("pediatría")), eq("")))
+                .thenReturn(List.of());
 
         assertThatThrownBy(() -> service.create("demo",
                 new CreateReviewSessionRequest("MIR", List.of("Pediatría"), List.of())))
@@ -230,7 +234,7 @@ class ReviewSessionServiceTest {
     }
 
     @Test
-    @DisplayName("answer revela correcta y explicación, calcula estadísticas por categoría y añade la siguiente pregunta si quedan en el pool")
+    @DisplayName("answer revela correcta y explicación, actualiza contadores de cabecera y carga únicamente la siguiente pregunta")
     void answerRevealsCorrectionAndAppendsNextQuestionWhenAvailable() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
         AppUser user = TestData.user(1L, "demo", UserRole.USER);
@@ -239,14 +243,17 @@ class ReviewSessionServiceTest {
 
         ReviewSession session = reviewSession(10L, user, mir, null, null, q1);
         when(reviewSessionRepository.findById(10L)).thenReturn(Optional.of(session));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2));
+        when(questionRepository.findPlayableIdsForReview(eq(1L), eq(false), anyCollection(), eq("")))
+                .thenReturn(List.of(1L, 2L));
+        when(questionRepository.findById(2L)).thenReturn(Optional.of(q2));
         stubSavedSession();
 
-        // Responder la posición 1 correctamente (A)
         ReviewSessionResponse afterFirst = service.answer("demo", 10L, new AnswerRequest(1, "a"));
 
         assertThat(afterFirst.answeredCount()).isEqualTo(1);
         assertThat(afterFirst.correctCount()).isEqualTo(1);
+        assertThat(session.getAnsweredCount()).isEqualTo(1);
+        assertThat(session.getCorrectCount()).isEqualTo(1);
         assertThat(afterFirst.accuracy()).isEqualTo(100d);
         assertThat(afterFirst.hasMoreQuestions()).isTrue();
         assertThat(afterFirst.finished()).isFalse();
@@ -259,7 +266,6 @@ class ReviewSessionServiceTest {
                     assertThat(cat.accuracy()).isEqualTo(100d);
                 });
 
-        // Se ha añadido la siguiente pregunta (q2) en posición 2 sin responder
         assertThat(afterFirst.items()).hasSize(2);
         FreeSessionResponse.Item item1 = afterFirst.items().get(0);
         assertThat(item1.answered()).isTrue();
@@ -275,11 +281,12 @@ class ReviewSessionServiceTest {
         assertThat(item2.correctLetter()).isNull();
         assertThat(item2.explanation()).isNull();
 
-        // Responder la posición 2 (última disponible en el pool) incorrectamente (B)
         ReviewSessionResponse afterSecond = service.answer("demo", 10L, new AnswerRequest(2, "B"));
 
         assertThat(afterSecond.answeredCount()).isEqualTo(2);
         assertThat(afterSecond.correctCount()).isEqualTo(1);
+        assertThat(session.getAnsweredCount()).isEqualTo(2);
+        assertThat(session.getCorrectCount()).isEqualTo(1);
         assertThat(afterSecond.accuracy()).isEqualTo(50d);
         assertThat(afterSecond.hasMoreQuestions()).isFalse();
         assertThat(afterSecond.items()).hasSize(2);
@@ -296,20 +303,16 @@ class ReviewSessionServiceTest {
         Question q1 = question(1L, mir, "Anatomía", "Tema 1");
         ReviewSession session = reviewSession(10L, user, mir, null, null, q1);
         when(reviewSessionRepository.findById(10L)).thenReturn(Optional.of(session));
-        lenient().when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1));
 
-        // Letra inválida
         assertThatThrownBy(() -> service.answer("demo", 10L, new AnswerRequest(1, "Z")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Opción no válida");
 
-        // Ya respondida
         session.getItems().get(0).setAnsweredAt(LocalDateTime.now());
         assertThatThrownBy(() -> service.answer("demo", 10L, new AnswerRequest(1, "A")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("ya ha sido respondida");
 
-        // Repaso ya finalizado
         session.setFinishedAt(LocalDateTime.now());
         assertThatThrownBy(() -> service.answer("demo", 10L, new AnswerRequest(1, "A")))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -317,7 +320,7 @@ class ReviewSessionServiceTest {
     }
 
     @Test
-    @DisplayName("finish marca finished=true, elimina el ítem pendiente no respondido y devuelve estadísticas generales y por categorías")
+    @DisplayName("finish marca finished=true, elimina el ítem pendiente no respondido y recalcula contadores")
     void finishRemovesUnansweredItemAndMarksSessionFinished() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
         AppUser user = TestData.user(1L, "demo", UserRole.USER);
@@ -326,7 +329,6 @@ class ReviewSessionServiceTest {
         Question q3 = question(3L, mir, "Anatomía", "Tema 3");
 
         ReviewSession session = reviewSession(10L, user, mir, null, null, q1, q2, q3);
-        // q1 respondida correcta, q2 respondida incorrecta, q3 pendiente sin responder
         ReviewSessionItem item1 = session.getItems().get(0);
         item1.setSelectedLetter("A");
         item1.setIsCorrect(true);
@@ -338,7 +340,8 @@ class ReviewSessionServiceTest {
         item2.setAnsweredAt(LocalDateTime.now());
 
         when(reviewSessionRepository.findById(10L)).thenReturn(Optional.of(session));
-        lenient().when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2, q3));
+        when(questionRepository.findPlayableIdsForReview(eq(1L), eq(false), anyCollection(), eq("")))
+                .thenReturn(List.of(1L, 2L, 3L));
         stubSavedSession();
 
         ReviewSessionResponse finished = service.finish("demo", 10L);
@@ -347,6 +350,8 @@ class ReviewSessionServiceTest {
         assertThat(finished.hasMoreQuestions()).isFalse();
         assertThat(finished.answeredCount()).isEqualTo(2);
         assertThat(finished.correctCount()).isEqualTo(1);
+        assertThat(session.getAnsweredCount()).isEqualTo(2);
+        assertThat(session.getCorrectCount()).isEqualTo(1);
         assertThat(finished.accuracy()).isEqualTo(50d);
         assertThat(finished.items()).hasSize(2);
         assertThat(finished.byCategory())
@@ -356,20 +361,24 @@ class ReviewSessionServiceTest {
     }
 
     @Test
-    @DisplayName("listActive devuelve los repasos en curso del usuario con sus contadores")
+    @DisplayName("listActive devuelve los repasos en curso usando los contadores de cabecera sin tocar items")
     void listActiveReturnsActiveReviewSessions() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
         AppUser user = TestData.user(1L, "demo", UserRole.USER);
-        Question q1 = question(1L, mir, "Anatomía", "Tema 1");
-        Question q2 = question(2L, mir, "Anatomía", "Tema 2");
 
-        ReviewSession session = reviewSession(15L, user, mir, "Anatomía", "Tema 1\nTema 2", q1, q2);
-        session.getItems().get(0).setSelectedLetter("A");
-        session.getItems().get(0).setIsCorrect(true);
-        session.getItems().get(0).setAnsweredAt(LocalDateTime.now());
+        ReviewSession session = new ReviewSession();
+        session.setId(15L);
+        session.setUser(user);
+        session.setExamType(mir);
+        session.setCategories("Anatomía");
+        session.setTags("Tema 1\nTema 2");
+        session.setAnsweredCount(1);
+        session.setCorrectCount(1);
 
         when(reviewSessionRepository.findActiveByUsername("demo")).thenReturn(List.of(session));
-        lenient().when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2));
+        when(questionRepository.findPlayableIdsForReview(
+                eq(1L), eq(true), eq(List.of("anatomía")), eq("tema 1\ntema 2")))
+                .thenReturn(List.of(1L, 2L));
 
         List<ReviewSessionSummaryResponse> active = service.listActive("demo");
 
@@ -386,16 +395,17 @@ class ReviewSessionServiceTest {
     }
 
     @Test
-    @DisplayName("filters devuelve categorías y tags distintos del banco indicado verificando permisos")
+    @DisplayName("filters devuelve categorías y tags distintos del banco indicado mediante proyecciones ligeras")
     void filtersReturnsDistinctCategoriesAndTagsForBank() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
-        Question q1 = question(1L, mir, "Fisiología", "Corazón, Pulmón");
-        Question q2 = question(2L, mir, "Anatomía", "Huesos, Corazón");
 
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(mir));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(false);
         when(accessControlService.allowedBankCodes("demo")).thenReturn(Set.of("MIR"));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2));
+        when(questionRepository.findPlayableDistinctCategoriesByExamTypeId(1L))
+                .thenReturn(List.of("Fisiología", "Anatomía"));
+        when(questionRepository.findPlayableDistinctRawTagsByExamTypeId(1L))
+                .thenReturn(List.of("Corazón, Pulmón", "Huesos, Corazón"));
 
         ReviewFiltersResponse filters = service.filters("demo", "MIR");
 
@@ -421,14 +431,15 @@ class ReviewSessionServiceTest {
     @DisplayName("create con onlyDoubt=true filtra únicamente las preguntas que el usuario tiene en estado DOUBT")
     void createWithOnlyDoubtFiltersByUserDoubtQuestions() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
-        Question q1 = question(1L, mir, "Anatomía", "Tema 1");
         Question q2 = question(2L, mir, "Anatomía", "Tema 2");
 
         when(appUserService.requireByUsername("demo"))
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(mir));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2));
+        when(questionRepository.findPlayableIdsForReview(eq(1L), eq(false), anyCollection(), eq("")))
+                .thenReturn(List.of(1L, 2L));
+        when(questionRepository.findById(2L)).thenReturn(Optional.of(q2));
         when(userQuestionStatusService.findQuestionIdsByStatuses("demo", Set.of(QuestionLearningStatus.DOUBT)))
                 .thenReturn(Set.of(2L));
         stubSavedSession();
@@ -448,7 +459,6 @@ class ReviewSessionServiceTest {
     @DisplayName("create con onlyDoubt=true y onlyFailed=true incluye preguntas tanto en DOUBT como en FAILED")
     void createWithOnlyDoubtAndOnlyFailedIncludesBothStatuses() {
         ExamType mir = TestData.examType(1L, "MIR", "Médico Interno Residente");
-        Question q1 = question(1L, mir, "Anatomía", "Tema 1");
         Question q2 = question(2L, mir, "Anatomía", "Tema 2");
         Question q3 = question(3L, mir, "Anatomía", "Tema 3");
 
@@ -456,7 +466,10 @@ class ReviewSessionServiceTest {
                 .thenReturn(TestData.user(1L, "demo", UserRole.USER));
         when(accessControlService.hasGlobalBankAccess("demo")).thenReturn(true);
         when(examTypeRepository.findByCode("MIR")).thenReturn(Optional.of(mir));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1, q2, q3));
+        when(questionRepository.findPlayableIdsForReview(eq(1L), eq(false), anyCollection(), eq("")))
+                .thenReturn(List.of(1L, 2L, 3L));
+        lenient().when(questionRepository.findById(2L)).thenReturn(Optional.of(q2));
+        lenient().when(questionRepository.findById(3L)).thenReturn(Optional.of(q3));
         when(userQuestionStatusService.findQuestionIdsByStatuses(
                 "demo", Set.of(QuestionLearningStatus.DOUBT, QuestionLearningStatus.FAILED)))
                 .thenReturn(Set.of(2L, 3L));
@@ -480,7 +493,8 @@ class ReviewSessionServiceTest {
 
         ReviewSession session = reviewSession(10L, user, mir, null, null, q1);
         when(reviewSessionRepository.findById(10L)).thenReturn(Optional.of(session));
-        when(questionRepository.findByExamTypeCode("MIR")).thenReturn(List.of(q1));
+        when(questionRepository.findPlayableIdsForReview(eq(1L), eq(false), anyCollection(), eq("")))
+                .thenReturn(List.of(1L));
         stubSavedSession();
 
         service.answer("demo", 10L, new AnswerRequest(1, "A"));

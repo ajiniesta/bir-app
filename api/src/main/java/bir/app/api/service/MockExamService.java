@@ -16,13 +16,12 @@ import java.util.*;
 
 /**
  * Gestión de simulacros: colecciones curadas y ordenadas de preguntas de un
- * único tipo de examen. Los usuarios normales solo ven los simulacros de los
- * bancos que tienen asignados.
+ * único tipo de examen. El listado usa contadores desnormalizados en cabecera
+ * ({@code question_count} y {@code valid_questions}) sin cargar colecciones hijas.
  */
 @Singleton
 public class MockExamService {
 
-    /** Tope de preguntas por simulacro (coincide con el máximo del modo libre). */
     /** Tope de preguntas por simulacro: 200 del examen + 10 de reserva. */
     public static final int MAX_QUESTIONS = 210;
 
@@ -49,28 +48,30 @@ public class MockExamService {
 
     // --- Consultas -----------------------------------------------------------
 
-    /** Simulacros visibles para el usuario, con sus estadísticas de intentos. */
+    /** Simulacros visibles para el usuario, usando cabeceras sin cargar preguntas ni items de intentos. */
     @Transactional
     public List<MockExamSummaryResponse> listFor(String username) {
         List<MockExam> exams;
         if (accessControlService.hasGlobalBankAccess(username)) {
-            exams = mockExamRepository.findAllWithQuestions();
+            exams = mockExamRepository.findAllSummaries();
         } else {
             Set<String> allowed = accessControlService.allowedBankCodes(username);
             exams = allowed.isEmpty()
                     ? List.of()
-                    : mockExamRepository.findByExamTypeCodeInWithQuestions(allowed);
+                    : mockExamRepository.findSummariesByExamTypeCodeIn(allowed);
         }
-        if (exams.isEmpty()) {
+        if (exams == null || exams.isEmpty()) {
             return List.of();
         }
 
-        // Una sola consulta de intentos y agrupación en memoria (evita N+1).
         Map<Long, List<MockExamAttempt>> attemptsByExam = new HashMap<>();
-        for (MockExamAttempt attempt : attemptRepository.findByUsername(username)) {
-            attemptsByExam
-                    .computeIfAbsent(attempt.getMockExam().getId(), k -> new ArrayList<>())
-                    .add(attempt);
+        List<MockExamAttempt> userAttempts = attemptRepository.findSummariesByUsername(username);
+        if (userAttempts != null) {
+            for (MockExamAttempt attempt : userAttempts) {
+                attemptsByExam
+                        .computeIfAbsent(attempt.getMockExam().getId(), k -> new ArrayList<>())
+                        .add(attempt);
+            }
         }
         return exams.stream()
                 .map(exam -> toSummary(exam, attemptsByExam.getOrDefault(exam.getId(), List.of())))
@@ -166,11 +167,10 @@ public class MockExamService {
         exam.setDescription(normalize(request.description()));
         exam.setExamType(examType);
 
-        // Orphan removal + flush para evitar choques con UNIQUE(mock_exam_id, position)
-        // al reordenar las preguntas de un simulacro existente.
         exam.getQuestions().clear();
         mockExamRepository.flush();
         exam.getQuestions().addAll(items);
+        exam.setQuestionCount(items.size());
     }
 
     private MockExamSummaryResponse toSummary(MockExam exam, List<MockExamAttempt> attempts) {
@@ -190,13 +190,14 @@ public class MockExamService {
                 .max(LocalDateTime::compareTo)
                 .orElse(null);
 
+        int count = exam.getQuestionCount();
         return new MockExamSummaryResponse(
                 exam.getId(),
                 exam.getTitle(),
                 exam.getDescription(),
                 exam.getExamType().getCode(),
                 exam.getExamType().getName(),
-                exam.getQuestions().size(),
+                count,
                 attempts.size(),
                 finished.size(),
                 Double.isNaN(best) ? null : round(best),
@@ -228,12 +229,6 @@ public class MockExamService {
                 questions);
     }
 
-    /**
-     * Carga las opciones de todas las preguntas del simulacro en una única
-     * consulta (el {@code EntityGraph} de {@link QuestionRepository#findByIdIn}
-     * inicializa {@code answerOptions}), evitando el N+1 al montar la respuesta.
-     * Solo se usan letra y texto: la marca de correcta nunca sale de aquí.
-     */
     private Map<Long, List<AnswerOption>> loadOptions(MockExam exam) {
         List<Long> ids = exam.getQuestions().stream()
                 .map(mq -> mq.getQuestion().getId())

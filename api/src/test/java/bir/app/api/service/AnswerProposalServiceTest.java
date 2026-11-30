@@ -447,18 +447,15 @@ class AnswerProposalServiceTest {
     @DisplayName("filtra la bandeja de revisión por estado y por banco")
     void listForReviewFiltersByStatusAndExamType() {
         ExamType mir = TestData.examType(1L, "MIR", "MIR");
-        ExamType eir = TestData.examType(2L, "EIR", "EIR");
         Question mirQuestion = TestData.question(1L, "Pregunta MIR", mir, TestData.option("A", "A", true));
-        Question eirQuestion = TestData.question(2L, "Pregunta EIR", eir, TestData.option("A", "A", true));
         AnswerProposal mirProposal = proposal(mirQuestion, demo, ProposalStatus.PENDING, "A", null);
-        AnswerProposal eirProposal = proposal(eirQuestion, demo, ProposalStatus.PENDING, "A", null);
-        eirProposal.setId(10L);
-        when(proposalRepository.findOrdered()).thenReturn(List.of(mirProposal, eirProposal));
+        when(proposalRepository.findForReviewAll("MIR")).thenReturn(List.of(mirProposal));
 
         List<AnswerProposalResponse> filtered = service.listForReview(null, "mir");
 
         assertThat(filtered).hasSize(1);
         assertThat(filtered.get(0).examTypeCode()).isEqualTo("MIR");
+        verify(proposalRepository).findForReviewAll("MIR");
     }
 
     @Test

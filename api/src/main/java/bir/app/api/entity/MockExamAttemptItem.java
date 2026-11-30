@@ -2,6 +2,7 @@ package bir.app.api.entity;
 
 import bir.app.api.support.QuestionTagSupport;
 import jakarta.persistence.*;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -25,6 +26,10 @@ public class MockExamAttemptItem {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "attempt_id", nullable = false)
     private MockExamAttempt attempt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "user_id")
+    private AppUser user;
 
     /** Referencia informativa; queda a NULL si la pregunta original se borra. */
     @ManyToOne(fetch = FetchType.LAZY)
@@ -60,6 +65,7 @@ public class MockExamAttemptItem {
 
     @OneToMany(mappedBy = "item", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @OrderBy("letter ASC")
+    @BatchSize(size = 250)
     private List<MockExamAttemptItemOption> options = new ArrayList<>();
 
     public boolean isAnswered() {
@@ -70,7 +76,15 @@ public class MockExamAttemptItem {
     public void setId(Long id) { this.id = id; }
 
     public MockExamAttempt getAttempt() { return attempt; }
-    public void setAttempt(MockExamAttempt attempt) { this.attempt = attempt; }
+    public void setAttempt(MockExamAttempt attempt) {
+        this.attempt = attempt;
+        if (attempt != null && attempt.getUser() != null) {
+            this.user = attempt.getUser();
+        }
+    }
+
+    public AppUser getUser() { return user; }
+    public void setUser(AppUser user) { this.user = user; }
 
     public Question getQuestion() { return question; }
     public void setQuestion(Question question) { this.question = question; }

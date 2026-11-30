@@ -22,6 +22,10 @@ public class UserQuestionStatus {
     @JoinColumn(name = "question_id", nullable = false)
     private Question question;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "exam_type_id")
+    private ExamType examType;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private QuestionLearningStatus status;
@@ -38,6 +42,7 @@ public class UserQuestionStatus {
     public UserQuestionStatus(AppUser user, Question question, QuestionLearningStatus status, int consecutiveCorrect) {
         this.user = user;
         this.question = question;
+        this.examType = question == null ? null : question.getExamType();
         this.status = status;
         this.consecutiveCorrect = consecutiveCorrect;
         this.updatedAt = LocalDateTime.now();
@@ -49,6 +54,9 @@ public class UserQuestionStatus {
         if (updatedAt == null) {
             updatedAt = LocalDateTime.now();
         }
+        if (question != null && question.getExamType() != null) {
+            this.examType = question.getExamType();
+        }
     }
 
     public Long getId() { return id; }
@@ -58,7 +66,15 @@ public class UserQuestionStatus {
     public void setUser(AppUser user) { this.user = user; }
 
     public Question getQuestion() { return question; }
-    public void setQuestion(Question question) { this.question = question; }
+    public void setQuestion(Question question) {
+        this.question = question;
+        if (question != null) {
+            this.examType = question.getExamType();
+        }
+    }
+
+    public ExamType getExamType() { return examType; }
+    public void setExamType(ExamType examType) { this.examType = examType; }
 
     public QuestionLearningStatus getStatus() { return status; }
     public void setStatus(QuestionLearningStatus status) { this.status = status; }
