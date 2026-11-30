@@ -99,57 +99,59 @@ export default async function QuestionsPage(props: QuestionsPageProps) {
   let tags: string[] = [];
   let unauthorized = false;
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/questions/page?${queryParams.toString()}`, {
+  const [pageRes, examTypesRes, categoriesRes, tagsRes] = await Promise.all([
+    fetch(`${apiBaseUrl}/api/questions/page?${queryParams.toString()}`, {
       method: "GET",
       headers,
       cache: "no-store",
-    });
-    if (res.status === 401) {
-      unauthorized = true;
-    } else if (res.ok) {
-      pageData = await res.json();
-      if (!pageData.items) pageData.items = [];
-    }
-  } catch {}
+    }).catch(() => null),
+    fetch(`${apiBaseUrl}/api/exam-types`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    }).catch(() => null),
+    fetch(`${apiBaseUrl}/api/questions/categories`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    }).catch(() => null),
+    fetch(`${apiBaseUrl}/api/tags`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    }).catch(() => null),
+  ]);
+
+  if (pageRes?.status === 401 || examTypesRes?.status === 401) {
+    unauthorized = true;
+  }
 
   if (unauthorized) {
     redirect("/logout");
     return null;
   }
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/exam-types`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      examTypes = await res.json();
-    }
-  } catch {}
-
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/questions/categories`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      categories = await res.json();
-    }
-  } catch {}
-
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/tags`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      tags = await res.json();
-    }
-  } catch {}
+  if (pageRes?.ok) {
+    try {
+      pageData = await pageRes.json();
+      if (!pageData.items) pageData.items = [];
+    } catch {}
+  }
+  if (examTypesRes?.ok) {
+    try {
+      examTypes = await examTypesRes.json();
+    } catch {}
+  }
+  if (categoriesRes?.ok) {
+    try {
+      categories = await categoriesRes.json();
+    } catch {}
+  }
+  if (tagsRes?.ok) {
+    try {
+      tags = await tagsRes.json();
+    } catch {}
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">

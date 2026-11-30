@@ -244,4 +244,18 @@ class DatabaseOptimizationContractTest {
         assertThat(jdbcType).isNotNull();
         assertThat(jdbcType.value()).isEqualTo(org.hibernate.type.SqlTypes.JSON);
     }
+
+    @Test
+    @DisplayName("Producción GraalVM: BirAppApi registra en @TypeHint todas las entidades JPA actuales y String[]")
+    void birAppApiRegistersAllEntitiesInGraalVmTypeHint() {
+        var typeHint = bir.app.api.BirAppApi.class.getAnnotation(io.micronaut.core.annotation.TypeHint.class);
+        assertThat(typeHint).isNotNull();
+        assertThat(typeHint.value()).contains(
+                bir.app.api.entity.ReviewSession.class,
+                bir.app.api.entity.ReviewSessionItem.class,
+                bir.app.api.entity.UserQuestionStatus.class,
+                bir.app.api.entity.QuestionLearningStatus.class,
+                String[].class
+        );
+    }
 }

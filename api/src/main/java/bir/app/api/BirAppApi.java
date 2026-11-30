@@ -1,5 +1,7 @@
 package bir.app.api;
 
+import bir.app.api.dto.BankMetadataResponse;
+import bir.app.api.dto.StatsProjections;
 import bir.app.api.entity.AnswerOption;
 import bir.app.api.entity.AnswerProposal;
 import bir.app.api.entity.AppUser;
@@ -13,7 +15,11 @@ import bir.app.api.entity.MockExamQuestion;
 import bir.app.api.entity.ProposalSource;
 import bir.app.api.entity.ProposalStatus;
 import bir.app.api.entity.Question;
+import bir.app.api.entity.QuestionLearningStatus;
+import bir.app.api.entity.ReviewSession;
+import bir.app.api.entity.ReviewSessionItem;
 import bir.app.api.entity.SessionItem;
+import bir.app.api.entity.UserQuestionStatus;
 import bir.app.api.entity.UserRole;
 import io.micronaut.core.annotation.TypeHint;
 import io.micronaut.core.annotation.TypeHint.AccessType;
@@ -23,6 +29,7 @@ import org.hibernate.dialect.PostgreSQLDialect;
 @TypeHint(
         value = {
                 PostgreSQLDialect.class,
+                String[].class,
                 AnswerOption.class,
                 AnswerProposal.class,
                 AppUser.class,
@@ -36,8 +43,17 @@ import org.hibernate.dialect.PostgreSQLDialect;
                 ProposalSource.class,
                 ProposalStatus.class,
                 Question.class,
+                QuestionLearningStatus.class,
+                ReviewSession.class,
+                ReviewSessionItem.class,
                 SessionItem.class,
-                UserRole.class
+                UserQuestionStatus.class,
+                UserRole.class,
+                BankMetadataResponse.class,
+                StatsProjections.CategoryAggregate.class,
+                StatsProjections.UserAggregate.class,
+                StatsProjections.ExamTypeAggregate.class,
+                StatsProjections.CountAggregate.class
         },
         accessType = {
                 AccessType.ALL_PUBLIC,
