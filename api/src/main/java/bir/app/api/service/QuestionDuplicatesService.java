@@ -9,6 +9,7 @@ import bir.app.api.entity.Question;
 import bir.app.api.entity.UserQuestionStatus;
 import bir.app.api.repository.AnswerProposalRepository;
 import bir.app.api.repository.MockExamQuestionRepository;
+import bir.app.api.repository.MockExamRepository;
 import bir.app.api.repository.QuestionRepository;
 import bir.app.api.repository.ReviewSessionItemRepository;
 import bir.app.api.repository.SessionItemRepository;
@@ -71,13 +72,14 @@ public class QuestionDuplicatesService {
     private final SessionItemRepository sessionItemRepository;
     private final ReviewSessionItemRepository reviewSessionItemRepository;
     private final UserQuestionStatusRepository userQuestionStatusRepository;
+    private final MockExamRepository mockExamRepository;
 
     public QuestionDuplicatesService(QuestionRepository questionRepository,
                                      MockExamQuestionRepository mockExamQuestionRepository,
                                      AnswerProposalRepository answerProposalRepository,
                                      SessionItemRepository sessionItemRepository) {
         this(questionRepository, mockExamQuestionRepository, answerProposalRepository,
-                sessionItemRepository, null, null);
+                sessionItemRepository, null, null, null);
     }
 
     public QuestionDuplicatesService(QuestionRepository questionRepository,
@@ -86,7 +88,17 @@ public class QuestionDuplicatesService {
                                      SessionItemRepository sessionItemRepository,
                                      @Nullable ReviewSessionItemRepository reviewSessionItemRepository) {
         this(questionRepository, mockExamQuestionRepository, answerProposalRepository,
-                sessionItemRepository, reviewSessionItemRepository, null);
+                sessionItemRepository, reviewSessionItemRepository, null, null);
+    }
+
+    public QuestionDuplicatesService(QuestionRepository questionRepository,
+                                     MockExamQuestionRepository mockExamQuestionRepository,
+                                     AnswerProposalRepository answerProposalRepository,
+                                     SessionItemRepository sessionItemRepository,
+                                     @Nullable ReviewSessionItemRepository reviewSessionItemRepository,
+                                     @Nullable UserQuestionStatusRepository userQuestionStatusRepository) {
+        this(questionRepository, mockExamQuestionRepository, answerProposalRepository,
+                sessionItemRepository, reviewSessionItemRepository, userQuestionStatusRepository, null);
     }
 
     @Inject
@@ -95,13 +107,15 @@ public class QuestionDuplicatesService {
                                      AnswerProposalRepository answerProposalRepository,
                                      SessionItemRepository sessionItemRepository,
                                      @Nullable ReviewSessionItemRepository reviewSessionItemRepository,
-                                     @Nullable UserQuestionStatusRepository userQuestionStatusRepository) {
+                                     @Nullable UserQuestionStatusRepository userQuestionStatusRepository,
+                                     @Nullable MockExamRepository mockExamRepository) {
         this.questionRepository = questionRepository;
         this.mockExamQuestionRepository = mockExamQuestionRepository;
         this.answerProposalRepository = answerProposalRepository;
         this.sessionItemRepository = sessionItemRepository;
         this.reviewSessionItemRepository = reviewSessionItemRepository;
         this.userQuestionStatusRepository = userQuestionStatusRepository;
+        this.mockExamRepository = mockExamRepository;
     }
 
     /** Vista previa (solo lectura) de los duplicados que se borrarían. */
@@ -385,6 +399,9 @@ public class QuestionDuplicatesService {
                 mockExamQuestionRepository.delete(link);
                 mockExamQuestionRepository.flush();
                 mockExamQuestionRepository.shiftPositionsAfter(mockExamId, position);
+                if (mockExamRepository != null) {
+                    mockExamRepository.decrementQuestionCount(mockExamId);
+                }
                 removed++;
                 renumbered++;
             } else {

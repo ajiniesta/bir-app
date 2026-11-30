@@ -214,7 +214,7 @@ The official frontend lives in `web-nextjs/` as a standalone Node/npm applicatio
 
 | Route | Files | Auth | Description |
 |-------|-------|------|-------------|
-| `/` | `app/page.tsx` | public / authenticated | Landing page with public counters (`GET /api/stats`) when anonymous; full dashboard (allowed banks, free-mode & mock-exam stats, quick links) when authenticated |
+| `/` | `app/page.tsx` | public / authenticated | Fast static landing & dashboard with quick-action links (`prefetch={false}` on authenticated dynamic routes) and generic platform overview (study tools & FSE specialties), making zero backend API calls |
 | `/login` | `app/login/page.tsx`, `LoginForm.tsx` | public | Login form authenticating via NextAuth Credentials & `/api/auth/login` |
 | `/register` | `app/register/page.tsx` | public | Self-registration form (`POST /api/auth/register`, creates `USER`) |
 | `/logout` | `app/logout/page.tsx` | authenticated | Signs out of the NextAuth session |
@@ -323,8 +323,7 @@ mock_exam_attempt (id, mock_exam_id, user_id, started_at, finished_at,
                    total_questions, answered_count, correct_count)
   └─ mock_exam_attempt_item (id, attempt_id, question_id, position, question_text,
                              category, tag, explanation, selected_letter, correct_letter,
-                             is_correct, answered_at)
-       └─ mock_exam_attempt_item_option (id, item_id, letter, text, is_correct)
+                             is_correct, answered_at, options_json)
 ```
 
 A **simulacro** (mock exam) is a curated, ordered collection of questions from a single `exam_type`, created by ADMIN/CREATOR. Any user with access to that bank can take it unlimited times. Each attempt stores a **full snapshot** (question text, category, tag, explanation, options and correct letter) so editing or deleting a question never changes past results; `mock_exam_attempt_item.question_id` becomes `NULL` if the question is deleted. Deleting a mock exam cascades to its attempts, and a question that belongs to a mock exam cannot be deleted (`400`).
@@ -356,7 +355,7 @@ answer_proposal (id, question_id, proposed_by, proposed_letter, proposed_text, c
 - The creation/edit component (`web-nextjs/app/simulacros/MockExamForm.tsx`) filters questions client-side by bank, by **category chips** (multi-select, with counts and a "Sin categoría" bucket) and by **text search over the question statement** (case- and accent-insensitive). It also has a **tag selector** with an "Añadir todas del tag" button that appends every question of the selected tag (including a "Sin tag" bucket). The toolbar can add N random questions from the current filter, select all currently visible ones, or clear the selection, all capped at **210 questions** (200 for the exam + 10 reserve).
 - Attempts are **exam-style**: no feedback while answering. The user answers question by question with a position navigator, can change answers and save progress, and only sees the correct answers **and the explanation** after submitting (`/simulacros/[id]/attempts/[attemptId]/result`).
 - Access rules: `USER` only sees mock exams of its assigned banks (403 if it has none); ADMIN/CREATOR see all. An attempt is only visible to its owner.
-- Statistics: `GET /api/stats/mock-exams` returns the user's attempt count, average and best score plus a per-mock-exam breakdown; the dashboard (`app/page.tsx`) shows them under "Tus simulacros".
+- Statistics: `GET /api/stats/mock-exams` returns the user's attempt count, average and best score plus a per-mock-exam breakdown.
 - In `web-nextjs` the flow is `/simulacros` (list) → `/simulacros/[id]` (detail + history) → `/simulacros/[id]/attempts/[attemptId]` (answer) → `/simulacros/[id]/attempts/[attemptId]/result`.
 - **Printable PDF / Sheet**: in `web-nextjs`, `/simulacros/[id]/pdf` renders a clean print-optimized view (`@media print` via Tailwind `print:` utilities) with all questions, options (never the correct answer), instructions header, and a final **answer sheet** grid, triggered via `PrintButton` (`window.print()`). *(In legacy `web`, `/simulacros/{id}/pdf` used OpenHTMLtoPDF).*
 - Deleting a question that belongs to a mock exam is rejected (`400`); remove it from the mock exam first.
@@ -415,6 +414,7 @@ answer_proposal (id, question_id, proposed_by, proposed_letter, proposed_text, c
 
 ### Images
 
+- **`db-migrations/Dockerfile`**: Self-contained database migrations image (`liquibase/liquibase:4.31`) embedding `db-migrations/src/main/resources/db/changelog` into `/liquibase/changelog` so production `docker/docker-compose.yml` deployments require zero host source mounts.
 - **`api/Dockerfile`**: Standard JVM image using `eclipse-temurin:21-jre-alpine` running `java -cp /app/classes:/app/dependency/* bir.app.api.BirAppApi`.
 - **`api/Dockerfile.graalvm`**: Native Image executable compiled via Oracle GraalVM 21 (`container-registry.oracle.com/graalvm/native-image:21-ol9`, using Oracle Linux 9 + `-march=compatibility` + `objcopy --remove-section=.note.gnu.property` so the binary runs on x86-64 CPUs without AVX2 such as Intel Celeron NAS devices) running on a lightweight `debian:bookworm-slim` base image (`/app/api`). Includes `snakeyaml` at runtime so `application.yml` is parsed natively.
 - **`web-nextjs/Dockerfile`**: Official frontend production image (`node:20-alpine`) using Next.js 16 standalone output (`output: "standalone"` in `next.config.ts`), running `node server.js` under an unprivileged `nextjs` user on port `3000`.
@@ -423,6 +423,7 @@ answer_proposal (id, question_id, proposed_by, proposed_letter, proposed_text, c
 The **build context for all images is the repository root**:
 
 ```bash
+docker build -f db-migrations/Dockerfile -t bir-app-db-migrations:local .
 docker build -f api/Dockerfile -t bir-app-api:local .
 docker build -f api/Dockerfile.graalvm -t bir-app-api:graalvm .
 docker build -f web-nextjs/Dockerfile -t bir-app-web-nextjs:local .
@@ -434,14 +435,14 @@ Notes:
 - There is no fat-jar plugin for the JVM image, so it ships `target/classes` plus `dependency:copy-dependencies` output (`target/dependency`).
 - `.dockerignore` drops `.git`, `.github`, `.idea`, `**/target`, `**/node_modules`, `**/.next`, `*.md`, `sample.json`, `docker-compose*.yml`, `oficiales/` and `to_import_sample_data/` (>200 MB of sample data; `.gitignore` also ignores `*.orig` directories).
 - Configuration is env-driven: `api` reads `${DB_URL:...}` / `DB_USERNAME` / `DB_PASSWORD` / `JWT_SECRET`, and `web-nextjs` reads `${API_BASE_URL:http://localhost:18080}` and `AUTH_SECRET`.
-- Published GHCR images (`ghcr.io/ajiniesta/bir-app/api:latest`, `api-graalvm:latest`, `web-nextjs:latest`, and legacy `web:latest`) can be run directly without building via `docker/docker-compose.yml` (which runs `postgres`, `migrations`, `api` and `web-nextjs` with memory limits tuned for small servers/NAS, and keeps legacy `web` commented out).
+- Published GHCR images (`ghcr.io/ajiniesta/bir-app/db-migrations:latest`, `api:latest`, `api-graalvm:latest`, `web-nextjs:latest`, and legacy `web:latest`) can be run directly without building via `docker/docker-compose.yml` (which runs `postgres`, `migrations`, `api` and `web-nextjs` with memory limits tuned for small servers/NAS, and keeps legacy `web` commented out).
 
 ### Pipeline (`.github/workflows/ci.yml`)
 
 | Job | When | What it does |
 |-----|------|--------------|
 | `build-test` | every push and PR | `mvn -B -ntp verify` (Java) + `npm ci && npm test && npm run build` (`web-nextjs`); uploads `surefire-reports` as an artifact on failure |
-| `docker` (matrix: `api`, `api-graalvm`, `web`, `web-nextjs`) | pushes to `main` only | Buildx build + push to GHCR |
+| `docker` (matrix: `db-migrations`, `api`, `api-graalvm`, `web`, `web-nextjs`) | pushes to `main` only | Buildx build + push to GHCR (`linux/amd64,linux/arm64`; `linux/amd64` for `api-graalvm`) |
 | `smoke` | pushes to `main` only | `docker compose -f docker-compose.full.yml up -d --build`, then asserts `GET /api/stats` contains `totalQuestions`, checks login, and verifies `web-nextjs` responds on `:3000`; dumps logs on failure and always runs `down -v` |
 
 - Registry auth uses the built-in `GITHUB_TOKEN` (`permissions: packages: write`), no extra secrets.

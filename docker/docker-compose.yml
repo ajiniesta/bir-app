@@ -38,20 +38,15 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # Ejecuta los changelogs de Liquibase una sola vez y termina. api y web
-  # esperan a que este contenedor acabe con código 0.
+  # Ejecuta los changelogs de Liquibase empaquetados en la imagen autocontenida y termina.
   migrations:
-    image: liquibase/liquibase:4.31
-    volumes:
-      - ../db-migrations/src/main/resources/db/changelog:/liquibase/changelog:ro
+    image: ghcr.io/ajiniesta/bir-app/db-migrations:latest
     environment:
       LIQUIBASE_COMMAND_URL: jdbc:postgresql://postgres:5432/bir_app
       LIQUIBASE_COMMAND_USERNAME: ${DB_USERNAME:-bir_app}
       LIQUIBASE_COMMAND_PASSWORD: ${DB_PASSWORD:-bir_app_secret}
-      # La ruta es relativa al directorio de trabajo de la imagen (/liquibase),
-      # donde está montado el changelog; los <include> resuelven contra él.
       LIQUIBASE_COMMAND_CHANGELOG_FILE: changelog/db.changelog-master.xml
-      # Contexto "seed": datos de ejemplo (bancos, demo, admin).
+      # Contexto "seed": datos iniciales (bancos, demo, admin).
       LIQUIBASE_COMMAND_CONTEXT_FILTER: seed
       JAVA_OPTS: "-Xmx384m"
     command: ["update"]
@@ -118,6 +113,12 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ >/dev/null || exit 1"]
+      interval: 120s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     restart: unless-stopped
 
 volumes:

@@ -28,6 +28,11 @@ datasources:
     username: ${DB_USERNAME:bir_app}
     password: ${DB_PASSWORD:bir_app_secret}
     schema-generate: NONE
+    minimum-idle: ${DB_POOL_MIN_IDLE:2}
+    maximum-pool-size: ${DB_POOL_MAX_SIZE:6}
+    connection-timeout: 10000
+    idle-timeout: 300000
+    max-lifetime: 1800000
 
 jpa:
   default:
@@ -37,3 +42,5 @@ jpa:
           auto: none
         show_sql: false
         dialect: org.hibernate.dialect.PostgreSQLDialect
+        query:
+          plan_cache_max_size: 512

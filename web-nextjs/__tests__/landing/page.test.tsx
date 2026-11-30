@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import React from 'react';
 import LandingPage from '@/app/page';
 import { auth } from '@/auth';
 
@@ -13,6 +14,28 @@ jest.mock('next/navigation', () => ({
   }),
   redirect: (...args: unknown[]) => mockRedirect(...args),
 }));
+
+const linkCalls: Array<{ href: unknown; prefetch?: unknown }> = [];
+jest.mock('next/link', () => {
+  return function MockLink({
+    href,
+    prefetch,
+    children,
+    ...rest
+  }: {
+    href: string;
+    prefetch?: boolean | null;
+    children: React.ReactNode;
+    [key: string]: unknown;
+  }) {
+    linkCalls.push({ href, prefetch });
+    return (
+      <a href={href} {...rest}>
+        {children}
+      </a>
+    );
+  };
+});
 
 const mockSignOut = jest.fn();
 jest.mock('next-auth/react', () => ({
@@ -29,10 +52,11 @@ const mockAuth = auth as jest.Mock;
 describe('LandingPage (/)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    linkCalls.length = 0;
     global.fetch = jest.fn();
   });
 
-  it('renders the main heading BirApp and residency exam description for anonymous users', async () => {
+  it('renders the main heading BirApp and residency exam description for anonymous users without API calls', async () => {
     mockAuth.mockResolvedValue(null);
 
     const Component = await LandingPage();
@@ -45,6 +69,7 @@ describe('LandingPage (/)', () => {
       /Banco de preguntas tipo test para las oposiciones MIR, EIR, BIR, FIR, PIR, QIR y RFIR/i
     );
     expect(description).toBeInTheDocument();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('renders CTA buttons for unauthenticated visitors (register and login) and no logout button', async () => {
@@ -62,22 +87,39 @@ describe('LandingPage (/)', () => {
     expect(loginBtns.some((btn) => btn.getAttribute('href') === '/login')).toBe(true);
 
     expect(screen.queryByRole('button', { name: /cerrar sesión/i })).not.toBeInTheDocument();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('does NOT render the question banks section for anonymous users', async () => {
+  it('renders static platform tools and all 7 FSE specialties for anonymous visitors without dynamic counters', async () => {
     mockAuth.mockResolvedValue(null);
 
     const Component = await LandingPage();
     render(Component);
 
-    expect(screen.queryByRole('heading', { name: /banco de preguntas/i })).not.toBeInTheDocument();
-    expect(screen.queryByText('MIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('BIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('EIR')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /herramientas de estudio/i })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^modo libre$/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^modo repaso$/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /^simulacros$/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /dudas y estadísticas/i })
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole('heading', { name: /especialidades disponibles/i })
+    ).toBeInTheDocument();
+    for (const code of ['MIR', 'EIR', 'BIR', 'FIR', 'PIR', 'QIR', 'RFIR']) {
+      expect(screen.getByText(code)).toBeInTheDocument();
+    }
+    expect(screen.getByText('Biología y Bioquímica')).toBeInTheDocument();
+    expect(screen.getByText('Radiofísica Hospitalaria')).toBeInTheDocument();
+
+    expect(screen.queryByText(/preguntas ·/i)).not.toBeInTheDocument();
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it('renders ONLY the question banks the authenticated user has permission to access', async () => {
+  it('renders quick actions and static platform info for authenticated users with ZERO backend fetch calls', async () => {
     mockAuth.mockResolvedValue({
       user: {
         name: 'alumno1',
@@ -86,70 +128,73 @@ describe('LandingPage (/)', () => {
       },
     });
 
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        totalQuestions: 45,
-        byExamType: [
-          { code: 'BIR', name: 'Biólogo Interno Residente', total: 30 },
-          { code: 'MIR', name: 'Médico Interno Residente', total: 15 },
-        ],
-      }),
-    });
-
     const Component = await LandingPage();
     render(Component);
 
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/stats/banks'),
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: 'Bearer jwt-token-alumno1',
-        }),
-      })
-    );
+    // Must NOT call /api/stats/banks or any other backend endpoint
+    expect(global.fetch).not.toHaveBeenCalled();
 
-    const sectionTitle = screen.getByRole('heading', { name: /banco de preguntas/i });
-    expect(sectionTitle).toBeInTheDocument();
+    // Quick action buttons preserved
+    expect(
+      screen.getByRole('link', { name: /empezar modo libre/i })
+    ).toHaveAttribute('href', '/free');
+    expect(
+      screen.getAllByRole('link', { name: /^modo repaso$/i }).some((l) => l.getAttribute('href') === '/repaso')
+    ).toBe(true);
+    expect(
+      screen.getAllByRole('link', { name: /^mis dudas$/i }).some((l) => l.getAttribute('href') === '/dudas')
+    ).toBe(true);
+    expect(
+      screen.getByRole('link', { name: /ver simulacros/i })
+    ).toHaveAttribute('href', '/simulacros');
+    expect(
+      screen.getAllByRole('link', { name: /^mis estadísticas$/i }).some((l) => l.getAttribute('href') === '/estadisticas')
+    ).toBe(true);
 
-    // Permitted banks are visible
-    expect(screen.getByText('BIR')).toBeInTheDocument();
-    expect(screen.getByText('Biólogo Interno Residente')).toBeInTheDocument();
-    expect(screen.getByText('MIR')).toBeInTheDocument();
-    expect(screen.getByText('Médico Interno Residente')).toBeInTheDocument();
-
-    // Unpermitted banks are NOT visible
-    expect(screen.queryByText('EIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('FIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('PIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('QIR')).not.toBeInTheDocument();
-    expect(screen.queryByText('RFIR')).not.toBeInTheDocument();
+    // Static platform info rendered instead of dynamic DB bank stats
+    expect(
+      screen.getByRole('heading', { name: /herramientas de estudio/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: /especialidades disponibles/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No tienes bancos de preguntas asignados/i)
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/preguntas ·/i)).not.toBeInTheDocument();
   });
 
-  it('shows empty state message when authenticated user has no assigned question banks', async () => {
+  it('disables eager prefetching (prefetch={false}) on authenticated dynamic routes linked from the dashboard and navbar', async () => {
     mockAuth.mockResolvedValue({
       user: {
-        name: 'nuevo_user',
-        role: 'USER',
-        accessToken: 'jwt-token-empty',
+        name: 'admin',
+        role: 'ADMIN',
+        accessToken: 'jwt-token-admin',
       },
     });
 
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        totalQuestions: 0,
-        byExamType: [],
-      }),
-    });
-
     const Component = await LandingPage();
     render(Component);
 
-    expect(screen.getByRole('heading', { name: /banco de preguntas/i })).toBeInTheDocument();
-    expect(
-      screen.getByText(/No tienes bancos de preguntas asignados\. Pide a un administrador que te asigne uno\./i)
-    ).toBeInTheDocument();
+    const dynamicHrefs = [
+      '/free',
+      '/repaso',
+      '/dudas',
+      '/simulacros',
+      '/estadisticas',
+      '/questions',
+      '/revisiones',
+      '/admin/users',
+      '/profile',
+    ];
+
+    for (const href of dynamicHrefs) {
+      const matchingLinks = linkCalls.filter((call) => call.href === href);
+      expect(matchingLinks.length).toBeGreaterThan(0);
+      for (const link of matchingLinks) {
+        expect(link.prefetch).toBe(false);
+      }
+    }
   });
 
   it('renders Logout option on the Landing Page when user is logged in and logs out on click', async () => {
@@ -163,16 +208,10 @@ describe('LandingPage (/)', () => {
       },
     });
 
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        totalQuestions: 10,
-        byExamType: [{ code: 'BIR', name: 'Biólogo Interno Residente', total: 10 }],
-      }),
-    });
-
     const Component = await LandingPage();
     render(Component);
+
+    expect(global.fetch).not.toHaveBeenCalled();
 
     const logoutBtn = screen.getByRole('button', { name: /cerrar sesión/i });
     expect(logoutBtn).toBeInTheDocument();
@@ -183,25 +222,5 @@ describe('LandingPage (/)', () => {
       expect(mockSignOut).toHaveBeenCalledWith({ redirect: false });
       expect(mockPush).toHaveBeenCalledWith('/');
     });
-  });
-
-  it('redirects to /logout automatically when the backend API returns 401 Unauthorized', async () => {
-    mockAuth.mockResolvedValue({
-      user: {
-        name: 'alumno1',
-        role: 'USER',
-        accessToken: 'expired-jwt-token',
-      },
-    });
-
-    (global.fetch as jest.Mock).mockResolvedValueOnce({
-      ok: false,
-      status: 401,
-      json: async () => ({ message: 'Unauthorized' }),
-    });
-
-    await LandingPage();
-
-    expect(mockRedirect).toHaveBeenCalledWith('/logout');
   });
 });

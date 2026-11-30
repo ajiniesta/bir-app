@@ -28,25 +28,29 @@ import jakarta.transaction.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Lógica del "modo repaso": permite practicar preguntas de un banco filtradas
- * por una o varias categorías y uno o varios tags, sin límite de preguntas,
- * pudiendo retomarse más adelante y finalizar cuando el usuario lo decida.
+ * Lógica del "modo repaso": filtra y muestrea IDs directamente en SQL sobre la tabla
+ * {@code question} (sin cargar entidades completas ni opciones de respuesta), usa
+ * contadores de cabecera en {@code listActive} (evitando N+1) e hidrata únicamente
+ * la siguiente pregunta a presentar.
  */
 @Singleton
 public class ReviewSessionService {
 
     static final String NO_CATEGORY = "Sin categoría";
     private static final String NO_CATEGORY_KEY = "\uffff";
+    private static final List<String> DUMMY_CATEGORIES = List.of("__DUMMY__");
 
     private final ReviewSessionRepository reviewSessionRepository;
     private final QuestionRepository questionRepository;
@@ -81,7 +85,9 @@ public class ReviewSessionService {
 
     @Transactional
     public ReviewFiltersResponse filters(String username, String examTypeCode) {
-        List<Question> questions;
+        List<String> rawCategories;
+        List<String> rawTags;
+
         if (examTypeCode != null && !examTypeCode.isBlank()) {
             ExamType examType = resolveExamType(examTypeCode);
             if (!accessControlService.hasGlobalBankAccess(username)) {
@@ -90,30 +96,30 @@ public class ReviewSessionService {
                     throw new ForbiddenException("No tienes acceso al banco de preguntas: " + examType.getCode());
                 }
             }
-            questions = questionRepository.findByExamTypeCode(examType.getCode());
+            rawCategories = nullToEmpty(questionRepository.findPlayableDistinctCategoriesByExamTypeId(examType.getId()));
+            rawTags = nullToEmpty(questionRepository.findPlayableDistinctRawTagsByExamTypeId(examType.getId()));
         } else if (accessControlService.hasGlobalBankAccess(username)) {
-            questions = questionRepository.findAll();
+            rawCategories = nullToEmpty(questionRepository.findPlayableDistinctCategories());
+            rawTags = nullToEmpty(questionRepository.findPlayableDistinctRawTags());
         } else {
             Set<String> allowed = accessControlService.allowedBankCodes(username);
             if (allowed.isEmpty()) {
                 return new ReviewFiltersResponse(List.of(), List.of());
             }
-            questions = questionRepository.findByExamTypeCodeIn(allowed);
+            rawCategories = nullToEmpty(questionRepository.findPlayableDistinctCategoriesByExamTypeCodeIn(allowed));
+            rawTags = nullToEmpty(questionRepository.findPlayableDistinctRawTagsByExamTypeCodeIn(allowed));
         }
 
         Map<String, String> categoriesByKey = new LinkedHashMap<>();
-        Map<String, String> tagsByKey = new LinkedHashMap<>();
-        for (Question question : questions) {
-            if (!hasCorrectOption(question)) {
-                continue;
-            }
-            if (question.getCategory() != null && !question.getCategory().isBlank()) {
-                String cat = question.getCategory().trim();
+        for (String catRow : rawCategories) {
+            if (catRow != null && !catRow.isBlank()) {
+                String cat = catRow.trim();
                 categoriesByKey.putIfAbsent(cat.toLowerCase(Locale.ROOT), cat);
             }
-            for (String tag : QuestionTagSupport.parse(question.getTag())) {
-                tagsByKey.putIfAbsent(tag.toLowerCase(Locale.ROOT), tag);
-            }
+        }
+        Map<String, String> tagsByKey = new LinkedHashMap<>();
+        for (String tag : QuestionTagSupport.parse(null, rawTags)) {
+            tagsByKey.putIfAbsent(tag.toLowerCase(Locale.ROOT), tag);
         }
 
         List<String> sortedCategories = categoriesByKey.values().stream()
@@ -128,18 +134,27 @@ public class ReviewSessionService {
     @Transactional
     public List<ReviewSessionSummaryResponse> listActive(String username) {
         List<ReviewSession> sessions = reviewSessionRepository.findActiveByUsername(username);
+        if (sessions == null || sessions.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Integer> poolSizeCache = new HashMap<>();
         List<ReviewSessionSummaryResponse> result = new ArrayList<>(sessions.size());
         for (ReviewSession session : sessions) {
             List<String> categories = deserializeList(session.getCategories());
             List<String> tags = deserializeList(session.getTags());
-            int answered = (int) session.getItems().stream().filter(ReviewSessionItem::isAnswered).count();
-            int correct = (int) session.getItems().stream()
-                    .filter(i -> i.isAnswered() && Boolean.TRUE.equals(i.getIsCorrect()))
-                    .count();
-            int totalMatching = Math.max(
-                    loadMatchingPool(username, session.getExamType(), categories, tags,
-                            session.isOnlyDoubt(), session.isOnlyFailed()).size(),
-                    session.getItems().size());
+            int answered = session.getAnsweredCount();
+            int correct = session.getCorrectCount();
+
+            String cacheKey = session.getExamType().getId()
+                    + "|" + session.getCategories()
+                    + "|" + session.getTags()
+                    + "|" + session.isOnlyDoubt()
+                    + "|" + session.isOnlyFailed();
+            int poolSize = poolSizeCache.computeIfAbsent(cacheKey, k ->
+                    loadMatchingPoolIds(username, session.getExamType(), categories, tags,
+                            session.isOnlyDoubt(), session.isOnlyFailed()).size());
+            int totalMatching = Math.max(poolSize, answered);
+
             result.add(new ReviewSessionSummaryResponse(
                     session.getId(),
                     session.getExamType().getCode(),
@@ -171,12 +186,15 @@ public class ReviewSessionService {
         boolean onlyDoubt = Boolean.TRUE.equals(request.onlyDoubt());
         boolean onlyFailed = Boolean.TRUE.equals(request.onlyFailed());
 
-        List<Question> pool = new ArrayList<>(
-                loadMatchingPool(username, examType, categories, tags, onlyDoubt, onlyFailed));
-        if (pool.isEmpty()) {
+        List<Long> poolIds = new ArrayList<>(
+                loadMatchingPoolIds(username, examType, categories, tags, onlyDoubt, onlyFailed));
+        if (poolIds.isEmpty()) {
             throw new IllegalArgumentException("No hay preguntas que coincidan con el filtro seleccionado");
         }
-        Collections.shuffle(pool);
+        Collections.shuffle(poolIds);
+
+        Question firstQuestion = questionRepository.findById(poolIds.get(0))
+                .orElseThrow(() -> new NoSuchElementException("Pregunta no encontrada: " + poolIds.get(0)));
 
         ReviewSession session = new ReviewSession();
         session.setUser(user);
@@ -185,15 +203,17 @@ public class ReviewSessionService {
         session.setTags(serializeList(tags));
         session.setOnlyDoubt(onlyDoubt);
         session.setOnlyFailed(onlyFailed);
+        session.setAnsweredCount(0);
+        session.setCorrectCount(0);
 
         ReviewSessionItem firstItem = new ReviewSessionItem();
         firstItem.setSession(session);
-        firstItem.setQuestion(pool.get(0));
+        firstItem.setQuestion(firstQuestion);
         firstItem.setPosition(1);
         session.getItems().add(firstItem);
 
         ReviewSession saved = reviewSessionRepository.save(session);
-        return toResponse(saved, pool.size());
+        return toResponse(saved, poolIds.size());
     }
 
     @Transactional
@@ -201,18 +221,18 @@ public class ReviewSessionService {
         ReviewSession session = requireSession(username, sessionId);
         List<String> categories = deserializeList(session.getCategories());
         List<String> tags = deserializeList(session.getTags());
-        List<Question> pool = loadMatchingPool(
+        List<Long> poolIds = loadMatchingPoolIds(
                 username, session.getExamType(), categories, tags,
                 session.isOnlyDoubt(), session.isOnlyFailed());
 
         if (!session.isFinished()
                 && !session.getItems().isEmpty()
                 && session.getItems().stream().allMatch(ReviewSessionItem::isAnswered)) {
-            if (appendNextQuestionIfAvailable(session, pool)) {
+            if (appendNextQuestionIfAvailable(session, poolIds)) {
                 session = reviewSessionRepository.save(session);
             }
         }
-        return toResponse(session, pool.size());
+        return toResponse(session, poolIds.size());
     }
 
     @Transactional
@@ -244,6 +264,7 @@ public class ReviewSessionService {
         item.setSelectedLetter(letter);
         item.setIsCorrect(correct);
         item.setAnsweredAt(LocalDateTime.now());
+        session.recalculateCounters();
 
         if (userQuestionStatusService != null) {
             userQuestionStatusService.recordAnswer(session.getUser(), item.getQuestion(), correct);
@@ -251,14 +272,14 @@ public class ReviewSessionService {
 
         List<String> categories = deserializeList(session.getCategories());
         List<String> tags = deserializeList(session.getTags());
-        List<Question> pool = loadMatchingPool(
+        List<Long> poolIds = loadMatchingPoolIds(
                 username, session.getExamType(), categories, tags,
                 session.isOnlyDoubt(), session.isOnlyFailed());
 
-        appendNextQuestionIfAvailable(session, pool);
+        appendNextQuestionIfAvailable(session, poolIds);
 
         ReviewSession saved = reviewSessionRepository.save(session);
-        return toResponse(saved, pool.size());
+        return toResponse(saved, poolIds.size());
     }
 
     @Transactional
@@ -266,12 +287,13 @@ public class ReviewSessionService {
         ReviewSession session = requireSession(username, sessionId);
         List<String> categories = deserializeList(session.getCategories());
         List<String> tags = deserializeList(session.getTags());
-        int totalMatching = loadMatchingPool(
+        int totalMatching = loadMatchingPoolIds(
                 username, session.getExamType(), categories, tags,
                 session.isOnlyDoubt(), session.isOnlyFailed()).size();
 
         if (!session.isFinished()) {
             session.getItems().removeIf(item -> !item.isAnswered());
+            session.recalculateCounters();
             session.setFinishedAt(LocalDateTime.now());
             session = reviewSessionRepository.save(session);
         }
@@ -281,7 +303,8 @@ public class ReviewSessionService {
     // --- Helpers -------------------------------------------------------------
 
     private ReviewSession requireSession(String username, Long sessionId) {
-        ReviewSession session = reviewSessionRepository.findById(sessionId)
+        ReviewSession session = reviewSessionRepository.findDetailedById(sessionId)
+                .or(() -> reviewSessionRepository.findById(sessionId))
                 .orElseThrow(() -> new NoSuchElementException("Repaso no encontrado: " + sessionId));
         if (session.getUser() == null || !session.getUser().getUsername().equals(username)) {
             throw new NoSuchElementException("Repaso no encontrado: " + sessionId);
@@ -309,12 +332,12 @@ public class ReviewSessionService {
         }
     }
 
-    private List<Question> loadMatchingPool(String username,
-                                            ExamType examType,
-                                            List<String> categories,
-                                            List<String> tags,
-                                            boolean onlyDoubt,
-                                            boolean onlyFailed) {
+    private List<Long> loadMatchingPoolIds(String username,
+                                           ExamType examType,
+                                           List<String> categories,
+                                           List<String> tags,
+                                           boolean onlyDoubt,
+                                           boolean onlyFailed) {
         if (examType == null) {
             return List.of();
         }
@@ -335,59 +358,49 @@ public class ReviewSessionService {
                 return List.of();
             }
         }
+
+        boolean filterCategories = categories != null && !categories.isEmpty();
+        List<String> categoriesLower = filterCategories
+                ? categories.stream().map(c -> c.trim().toLowerCase(Locale.ROOT)).toList()
+                : DUMMY_CATEGORIES;
+        String tagsDelimited = (tags == null || tags.isEmpty())
+                ? ""
+                : tags.stream().map(t -> t.trim().toLowerCase(Locale.ROOT)).collect(Collectors.joining("\n"));
+
+        List<Long> candidateIds = nullToEmpty(questionRepository.findPlayableIdsForReview(
+                examType.getId(), filterCategories, categoriesLower, tagsDelimited));
+
+        if (!filterByStatus) {
+            return candidateIds;
+        }
         final Set<Long> allowedStatusIds = matchingStatusIds;
-        List<Question> questions = questionRepository.findByExamTypeCode(examType.getCode());
-        return questions.stream()
-                .filter(ReviewSessionService::hasCorrectOption)
-                .filter(q -> matchesCategories(q, categories))
-                .filter(q -> matchesTags(q, tags))
-                .filter(q -> !filterByStatus || allowedStatusIds.contains(q.getId()))
+        return candidateIds.stream()
+                .filter(allowedStatusIds::contains)
                 .toList();
     }
 
-    private static boolean matchesCategories(Question question, List<String> categories) {
-        if (categories == null || categories.isEmpty()) {
-            return true;
-        }
-        String qCategory = question.getCategory();
-        if (qCategory == null || qCategory.isBlank()) {
-            return false;
-        }
-        String trimmed = qCategory.trim();
-        return categories.stream().anyMatch(c -> c.equalsIgnoreCase(trimmed));
-    }
-
-    private static boolean matchesTags(Question question, List<String> tags) {
-        if (tags == null || tags.isEmpty()) {
-            return true;
-        }
-        String qTag = question.getTag();
-        return tags.stream().anyMatch(t -> QuestionTagSupport.containsTag(qTag, t));
-    }
-
-    private static boolean hasCorrectOption(Question question) {
-        return question.getAnswerOptions() != null
-                && question.getAnswerOptions().stream()
-                        .anyMatch(o -> Boolean.TRUE.equals(o.getIsCorrect()));
-    }
-
-    private static boolean appendNextQuestionIfAvailable(ReviewSession session, List<Question> pool) {
+    private boolean appendNextQuestionIfAvailable(ReviewSession session, List<Long> poolIds) {
         Set<Long> usedIds = session.getItems().stream()
                 .map(i -> i.getQuestion().getId())
                 .collect(Collectors.toSet());
-        List<Question> remaining = new ArrayList<>();
-        for (Question q : pool) {
-            if (!usedIds.contains(q.getId())) {
-                remaining.add(q);
+        List<Long> remaining = new ArrayList<>();
+        for (Long qId : poolIds) {
+            if (!usedIds.contains(qId)) {
+                remaining.add(qId);
             }
         }
         if (remaining.isEmpty()) {
             return false;
         }
         Collections.shuffle(remaining);
+        Long nextId = remaining.get(0);
+        Optional<Question> nextQuestionOpt = questionRepository.findById(nextId);
+        if (nextQuestionOpt.isEmpty()) {
+            return false;
+        }
         ReviewSessionItem nextItem = new ReviewSessionItem();
         nextItem.setSession(session);
-        nextItem.setQuestion(remaining.get(0));
+        nextItem.setQuestion(nextQuestionOpt.get());
         nextItem.setPosition(session.getItems().size() + 1);
         session.getItems().add(nextItem);
         return true;
@@ -431,13 +444,16 @@ public class ReviewSessionService {
         List<FreeSessionResponse.Option> options = question.getAnswerOptions().stream()
                 .map(o -> new FreeSessionResponse.Option(o.getLetter(), o.getText()))
                 .toList();
-        String correctLetter = item.isAnswered()
-                ? question.getAnswerOptions().stream()
-                    .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
-                    .map(AnswerOption::getLetter)
-                    .findFirst()
-                    .orElse(null)
-                : null;
+        String correctLetter = null;
+        if (item.isAnswered()) {
+            correctLetter = question.getCorrectLetter() != null
+                    ? question.getCorrectLetter()
+                    : question.getAnswerOptions().stream()
+                            .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
+                            .map(AnswerOption::getLetter)
+                            .findFirst()
+                            .orElse(null);
+        }
         return new FreeSessionResponse.Item(
                 item.getPosition(),
                 question.getId(),
@@ -458,7 +474,9 @@ public class ReviewSessionService {
             if (!item.isAnswered()) {
                 continue;
             }
-            String category = item.getQuestion() == null ? null : item.getQuestion().getCategory();
+            String category = item.getCategory() != null
+                    ? item.getCategory()
+                    : (item.getQuestion() == null ? null : item.getQuestion().getCategory());
             acc.computeIfAbsent(categoryKey(category), k -> new CategoryAcc(categoryDisplay(category)))
                     .add(Boolean.TRUE.equals(item.getIsCorrect()));
         }
@@ -517,6 +535,10 @@ public class ReviewSessionService {
             }
         }
         return List.copyOf(result);
+    }
+
+    private static <T> List<T> nullToEmpty(List<T> list) {
+        return list == null ? List.of() : list;
     }
 
     private static double pct(long correct, long answered) {

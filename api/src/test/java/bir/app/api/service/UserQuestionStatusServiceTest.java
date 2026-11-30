@@ -238,7 +238,7 @@ class UserQuestionStatusServiceTest {
         assertThat(page.items().get(1).id()).isEqualTo(20L);
         assertThat(page.items().get(1).learningStatus()).isEqualTo("FAILED");
 
-        // Filtrando explícitamente por FAILED
+        // Filtrando explícitamente por FAILED (búsqueda vacía envía "" para cortocircuitar LIKE)
         when(statusRepository.searchByUsernameAndStatuses(
                 eq("demo"),
                 eq(List.of(QuestionLearningStatus.FAILED)),
@@ -246,7 +246,7 @@ class UserQuestionStatusServiceTest {
                 eq("MIR"),
                 eq(""),
                 eq(""),
-                eq("%%"),
+                eq(""),
                 any(Pageable.class)))
                 .thenReturn(Page.of(List.of(uqs2), Pageable.from(0, 20), 1L));
 

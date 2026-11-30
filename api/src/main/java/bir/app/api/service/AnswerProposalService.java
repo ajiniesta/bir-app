@@ -148,13 +148,16 @@ public class AnswerProposalService {
 
     @Transactional
     public List<AnswerProposalResponse> listForReview(String statusName, String examTypeCode) {
+        String examType = (examTypeCode == null || examTypeCode.isBlank())
+                ? ""
+                : examTypeCode.trim().toUpperCase(java.util.Locale.ROOT);
         List<AnswerProposal> proposals = (statusName == null || statusName.isBlank())
-                ? proposalRepository.findOrdered()
-                : proposalRepository.findOrderedByStatus(parseStatus(statusName));
+                ? proposalRepository.findForReviewAll(examType)
+                : proposalRepository.findForReviewByStatus(parseStatus(statusName), examType);
+        if (proposals == null || proposals.isEmpty()) {
+            return List.of();
+        }
         return proposals.stream()
-                .filter(p -> examTypeCode == null || examTypeCode.isBlank()
-                        || (p.getQuestion() != null
-                            && examTypeCode.equalsIgnoreCase(p.getQuestion().getExamType().getCode())))
                 .map(AnswerProposalService::toResponse)
                 .toList();
     }
@@ -280,7 +283,8 @@ public class AnswerProposalService {
     // --- Helpers -------------------------------------------------------------
 
     private AnswerProposal require(Long id) {
-        return proposalRepository.findById(id)
+        return proposalRepository.findDetailedById(id)
+                .or(() -> proposalRepository.findById(id))
                 .orElseThrow(() -> new NoSuchElementException("Propuesta no encontrada: " + id));
     }
 

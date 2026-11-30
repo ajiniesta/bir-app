@@ -1,31 +1,26 @@
 package bir.app.api.entity;
 
-import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.micronaut.core.annotation.ReflectiveAccess;
+import io.micronaut.serde.annotation.Serdeable;
 
 /**
- * Opción de respuesta tal y como estaba al iniciar un intento de simulacro.
+ * Snapshot inmutable de una opción de respuesta al iniciar un intento de simulacro,
+ * almacenada dentro del array JSONB {@code mock_exam_attempt_item.options_json}.
  */
-@Entity
-@Table(name = "mock_exam_attempt_item_option", uniqueConstraints = {
-    @UniqueConstraint(columnNames = {"item_id", "letter"})
-})
+@Serdeable
+@ReflectiveAccess
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class MockExamAttemptItemOption {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "item_id", nullable = false)
-    private MockExamAttemptItem item;
-
-    @Column(nullable = false, length = 1)
+    @JsonProperty("letter")
     private String letter;
 
-    @Column(nullable = false, columnDefinition = "TEXT")
+    @JsonProperty("text")
     private String text;
 
-    @Column(name = "is_correct", nullable = false)
+    @JsonProperty("isCorrect")
     private Boolean isCorrect;
 
     public MockExamAttemptItemOption() {}
@@ -35,12 +30,6 @@ public class MockExamAttemptItemOption {
         this.text = text;
         this.isCorrect = isCorrect;
     }
-
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-
-    public MockExamAttemptItem getItem() { return item; }
-    public void setItem(MockExamAttemptItem item) { this.item = item; }
 
     public String getLetter() { return letter; }
     public void setLetter(String letter) { this.letter = letter; }

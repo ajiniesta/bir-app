@@ -42,6 +42,12 @@ public class ReviewSession {
     @Column(name = "only_failed", nullable = false)
     private boolean onlyFailed;
 
+    @Column(name = "answered_count", nullable = false)
+    private int answeredCount;
+
+    @Column(name = "correct_count", nullable = false)
+    private int correctCount;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -57,6 +63,26 @@ public class ReviewSession {
         if (createdAt == null) {
             createdAt = LocalDateTime.now();
         }
+    }
+
+    public void recalculateCounters() {
+        if (items == null) {
+            this.answeredCount = 0;
+            this.correctCount = 0;
+            return;
+        }
+        int answered = 0;
+        int correct = 0;
+        for (ReviewSessionItem item : items) {
+            if (item != null && item.isAnswered()) {
+                answered++;
+                if (Boolean.TRUE.equals(item.getIsCorrect())) {
+                    correct++;
+                }
+            }
+        }
+        this.answeredCount = answered;
+        this.correctCount = correct;
     }
 
     public boolean isFinished() {
@@ -83,6 +109,12 @@ public class ReviewSession {
 
     public boolean isOnlyFailed() { return onlyFailed; }
     public void setOnlyFailed(boolean onlyFailed) { this.onlyFailed = onlyFailed; }
+
+    public int getAnsweredCount() { return answeredCount; }
+    public void setAnsweredCount(int answeredCount) { this.answeredCount = answeredCount; }
+
+    public int getCorrectCount() { return correctCount; }
+    public void setCorrectCount(int correctCount) { this.correctCount = correctCount; }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

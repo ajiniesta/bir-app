@@ -160,20 +160,21 @@ export default function Navbar({
             {/* Desktop Navigation Links */}
             {isAuthenticated && (
               <nav className="hidden lg:flex items-center space-x-1">
-                <Link href="/free" className={navItemClass("/free")}>
+                <Link href="/free" prefetch={false} className={navItemClass("/free")}>
                   Modo libre
                 </Link>
-                <Link href="/repaso" className={navItemClass("/repaso")}>
+                <Link href="/repaso" prefetch={false} className={navItemClass("/repaso")}>
                   Modo repaso
                 </Link>
-                <Link href="/dudas" className={navItemClass("/dudas")}>
+                <Link href="/dudas" prefetch={false} className={navItemClass("/dudas")}>
                   Mis dudas
                 </Link>
-                <Link href="/simulacros" className={navItemClass("/simulacros")}>
+                <Link href="/simulacros" prefetch={false} className={navItemClass("/simulacros")}>
                   Simulacros
                 </Link>
                 <Link
                   href="/estadisticas"
+                  prefetch={false}
                   className={navItemClass("/estadisticas")}
                 >
                   Mis estadísticas
@@ -183,12 +184,14 @@ export default function Navbar({
                     <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-1" />
                     <Link
                       href="/questions"
+                      prefetch={false}
                       className={navItemClass("/questions")}
                     >
                       Preguntas
                     </Link>
                     <Link
                       href="/revisiones"
+                      prefetch={false}
                       className={navItemClass("/revisiones")}
                     >
                       Revisiones
@@ -198,6 +201,7 @@ export default function Navbar({
                 {isAdmin && (
                   <Link
                     href="/admin/users"
+                    prefetch={false}
                     className={navItemClass("/admin/users")}
                   >
                     Administración
@@ -267,6 +271,7 @@ export default function Navbar({
 
                   <Link
                     href="/profile"
+                    prefetch={false}
                     onClick={() => setIsUserMenuOpen(false)}
                     className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                   >
@@ -377,6 +382,7 @@ export default function Navbar({
                 </div>
                 <Link
                   href="/profile"
+                  prefetch={false}
                   onClick={() => setIsMobileMenuOpen(false)}
                   className="text-xs font-semibold px-2.5 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                 >
@@ -386,23 +392,25 @@ export default function Navbar({
 
               {/* Navigation links */}
               <nav className="space-y-1">
-                <Link href="/free" className={mobileNavItemClass("/free")}>
+                <Link href="/free" prefetch={false} className={mobileNavItemClass("/free")}>
                   Modo libre
                 </Link>
-                <Link href="/repaso" className={mobileNavItemClass("/repaso")}>
+                <Link href="/repaso" prefetch={false} className={mobileNavItemClass("/repaso")}>
                   Modo repaso
                 </Link>
-                <Link href="/dudas" className={mobileNavItemClass("/dudas")}>
+                <Link href="/dudas" prefetch={false} className={mobileNavItemClass("/dudas")}>
                   Mis dudas
                 </Link>
                 <Link
                   href="/simulacros"
+                  prefetch={false}
                   className={mobileNavItemClass("/simulacros")}
                 >
                   Simulacros
                 </Link>
                 <Link
                   href="/estadisticas"
+                  prefetch={false}
                   className={mobileNavItemClass("/estadisticas")}
                 >
                   Mis estadísticas
@@ -415,12 +423,14 @@ export default function Navbar({
                     </div>
                     <Link
                       href="/questions"
+                      prefetch={false}
                       className={mobileNavItemClass("/questions")}
                     >
                       Preguntas
                     </Link>
                     <Link
                       href="/revisiones"
+                      prefetch={false}
                       className={mobileNavItemClass("/revisiones")}
                     >
                       Revisiones
@@ -435,6 +445,7 @@ export default function Navbar({
                     </div>
                     <Link
                       href="/admin/users"
+                      prefetch={false}
                       className={mobileNavItemClass("/admin/users")}
                     >
                       Administración de usuarios

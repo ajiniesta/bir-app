@@ -1,31 +1,33 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ExamType, QuestionSummary, MockExamResponse } from "./types";
+import {
+  ExamType,
+  QuestionSummary,
+  MockExamResponse,
+  BankMetadata,
+  SimulacroQuestionPage,
+} from "./types";
 import { getQuestionTags } from "@/app/lib/questionTags";
 
 interface MockExamFormProps {
   initialExam?: MockExamResponse | null;
   examTypes: ExamType[];
-  allQuestions: QuestionSummary[];
+  initialPage?: SimulacroQuestionPage | null;
+  initialMetadata?: BankMetadata | null;
   accessToken?: string;
 }
 
 const MAX_QUESTIONS = 210;
-
-function norm(str?: string | null): string {
-  return (str || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-}
+const PAGE_SIZE = 20;
 
 export default function MockExamForm({
   initialExam,
   examTypes,
-  allQuestions,
+  initialPage,
+  initialMetadata,
   accessToken,
 }: MockExamFormProps) {
   const router = useRouter();
@@ -34,18 +36,26 @@ export default function MockExamForm({
   const [title, setTitle] = useState<string>(initialExam?.title || "");
   const [description, setDescription] = useState<string>(initialExam?.description || "");
 
-  // Exam type ID
   const initialExamTypeId =
     initialExam?.examTypeId ||
     examTypes.find((et) => et.code === initialExam?.examTypeCode)?.id ||
     "";
   const [examTypeId, setExamTypeId] = useState<string | number>(initialExamTypeId);
 
-  // Selected questions in ordered list
   const [selectedIds, setSelectedIds] = useState<number[]>(() => {
     if (!initialExam?.questions) return [];
     return initialExam.questions.map((q) => q.questionId);
   });
+
+  // Paginated questions & bank metadata state
+  const [pageItems, setPageItems] = useState<QuestionSummary[]>(initialPage?.items || []);
+  const [page, setPage] = useState<number>(initialPage?.page || 1);
+  const [totalPages, setTotalPages] = useState<number>(initialPage?.totalPages || 0);
+  const [totalMatching, setTotalMatching] = useState<number>(initialPage?.total || 0);
+  const [categories, setCategories] = useState<string[]>(initialMetadata?.categories || []);
+  const [tags, setTags] = useState<string[]>(initialMetadata?.tags || []);
+  const [loadingPage, setLoadingPage] = useState<boolean>(false);
+  const [loadingBatch, setLoadingBatch] = useState<boolean>(false);
 
   // Filters
   const [searchText, setSearchText] = useState("");
@@ -57,50 +67,112 @@ export default function MockExamForm({
   const [error, setError] = useState<string | null>(null);
 
   const currentExamType = examTypes.find((et) => String(et.id) === String(examTypeId));
+  const currentBankCode = currentExamType?.code || "";
 
-  // Bank questions
-  const bankQuestions = useMemo(() => {
-    if (!currentExamType) return [];
-    return allQuestions.filter(
-      (q) =>
-        (q.examTypeId && String(q.examTypeId) === String(currentExamType.id)) ||
-        q.examTypeCode === currentExamType.code
-    );
-  }, [allQuestions, currentExamType]);
+  const skipInitialPageLoadRef = useRef<boolean>(Boolean(initialPage && currentBankCode));
+  const skipInitialMetaLoadRef = useRef<boolean>(Boolean(initialMetadata && currentBankCode));
 
-  // Distinct categories in this bank
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    for (const q of bankQuestions) {
-      if (q.category) set.add(q.category);
+  const buildAuthHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
     }
-    return Array.from(set).sort();
-  }, [bankQuestions]);
+    return headers;
+  }, [accessToken]);
 
-  // Distinct tags in this bank
-  const tags = useMemo(() => {
-    const set = new Set<string>();
-    for (const q of bankQuestions) {
-      for (const t of getQuestionTags(q)) {
-        set.add(t);
-      }
+  // Load bank metadata (categories & tags) when bank changes
+  useEffect(() => {
+    if (!currentBankCode) {
+      setCategories([]);
+      setTags([]);
+      return;
     }
-    return Array.from(set).sort();
-  }, [bankQuestions]);
+    if (skipInitialMetaLoadRef.current) {
+      skipInitialMetaLoadRef.current = false;
+      return;
+    }
 
-  // Filtered visible questions
-  const visibleQuestions = useMemo(() => {
-    const query = norm(searchText);
-    return bankQuestions.filter((q) => {
-      if (selectedCategory && q.category !== selectedCategory) {
-        return false;
-      }
-      if (query && !norm(q.text).includes(query)) {
-        return false;
-      }
-      return true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/questions/bank-metadata?examType=${encodeURIComponent(currentBankCode)}`,
+          {
+            method: "GET",
+            headers: buildAuthHeaders(),
+          }
+        );
+        if (res.ok && !cancelled) {
+          const data: BankMetadata = await res.json();
+          setCategories(Array.isArray(data?.categories) ? data.categories : []);
+          setTags(Array.isArray(data?.tags) ? data.tags : []);
+        }
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentBankCode, buildAuthHeaders]);
+
+  // Load paginated slice when bank, page, category, or searchText changes
+  useEffect(() => {
+    if (!currentBankCode) {
+      setPageItems([]);
+      setTotalPages(0);
+      setTotalMatching(0);
+      return;
+    }
+    if (skipInitialPageLoadRef.current) {
+      skipInitialPageLoadRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPage(true);
+
+    const params = new URLSearchParams({
+      examType: currentBankCode,
+      page: String(page),
+      size: String(PAGE_SIZE),
     });
-  }, [bankQuestions, selectedCategory, searchText]);
+    if (selectedCategory) {
+      params.set("category", selectedCategory);
+    }
+    if (searchText.trim()) {
+      params.set("q", searchText.trim());
+    }
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/questions/page?${params.toString()}`, {
+          method: "GET",
+          headers: buildAuthHeaders(),
+        });
+        if (res.ok && !cancelled) {
+          const data: SimulacroQuestionPage = await res.json();
+          setPageItems(Array.isArray(data?.items) ? data.items : []);
+          setPage(typeof data?.page === "number" ? data.page : 1);
+          setTotalPages(typeof data?.totalPages === "number" ? data.totalPages : 0);
+          setTotalMatching(typeof data?.total === "number" ? data.total : 0);
+        }
+      } catch {
+        if (!cancelled) {
+          setPageItems([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingPage(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentBankCode, page, selectedCategory, searchText, buildAuthHeaders]);
 
   function handleToggleQuestion(id: number) {
     if (selectedIds.includes(id)) {
@@ -114,36 +186,82 @@ export default function MockExamForm({
     }
   }
 
-  function handleAddTagged() {
-    if (!selectedTag) return;
-    const tagged = bankQuestions.filter((q) =>
-      getQuestionTags(q).some((t) => t.toLowerCase() === selectedTag.toLowerCase())
-    );
-    const newIds = [...selectedIds];
-    for (const q of tagged) {
-      if (!newIds.includes(q.id) && newIds.length < MAX_QUESTIONS) {
-        newIds.push(q.id);
+  async function handleAddTagged() {
+    if (!selectedTag || !currentBankCode) return;
+    setError(null);
+    setLoadingBatch(true);
+    try {
+      const params = new URLSearchParams({
+        examType: currentBankCode,
+        tag: selectedTag,
+      });
+      const res = await fetch(`/api/questions/ids?${params.toString()}`, {
+        method: "GET",
+        headers: buildAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error("No se pudieron cargar las preguntas del tag seleccionado.");
       }
+      const matchingIds: number[] = await res.json();
+      setSelectedIds((prev) => {
+        const next = [...prev];
+        for (const id of matchingIds) {
+          if (!next.includes(id) && next.length < MAX_QUESTIONS) {
+            next.push(id);
+          }
+        }
+        return next;
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error al añadir preguntas del tag");
+    } finally {
+      setLoadingBatch(false);
     }
-    setSelectedIds(newIds);
   }
 
-  function handleAddRandom() {
-    const count = Math.max(1, Math.min(randomCount, MAX_QUESTIONS));
-    const available = bankQuestions.filter((q) => !selectedIds.includes(q.id));
-    // Fisher-Yates shuffle
-    const shuffled = [...available];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  async function handleAddRandom() {
+    if (!currentBankCode) return;
+    setError(null);
+    setLoadingBatch(true);
+    try {
+      const params = new URLSearchParams({
+        examType: currentBankCode,
+      });
+      if (selectedCategory) {
+        params.set("category", selectedCategory);
+      }
+      if (searchText.trim()) {
+        params.set("q", searchText.trim());
+      }
+      const res = await fetch(`/api/questions/ids?${params.toString()}`, {
+        method: "GET",
+        headers: buildAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error("No se pudieron obtener preguntas aleatorias del banco.");
+      }
+      const matchingIds: number[] = await res.json();
+      const count = Math.max(1, Math.min(randomCount, MAX_QUESTIONS));
+      setSelectedIds((prev) => {
+        const available = matchingIds.filter((id) => !prev.includes(id));
+        const shuffled = [...available];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        const toAdd = shuffled.slice(0, Math.min(count, MAX_QUESTIONS - prev.length));
+        return [...prev, ...toAdd];
+      });
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error al añadir preguntas al azar");
+    } finally {
+      setLoadingBatch(false);
     }
-    const toAdd = shuffled.slice(0, Math.min(count, MAX_QUESTIONS - selectedIds.length));
-    setSelectedIds([...selectedIds, ...toAdd.map((q) => q.id)]);
   }
 
   function handleSelectVisible() {
     const newIds = [...selectedIds];
-    for (const q of visibleQuestions) {
+    for (const q of pageItems) {
       if (!newIds.includes(q.id) && newIds.length < MAX_QUESTIONS) {
         newIds.push(q.id);
       }
@@ -276,6 +394,8 @@ export default function MockExamForm({
             setSelectedIds([]);
             setSelectedCategory(null);
             setSelectedTag("");
+            setSearchText("");
+            setPage(1);
           }}
           className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
         >
@@ -318,7 +438,10 @@ export default function MockExamForm({
               type="search"
               placeholder="Buscar por enunciado (ignora mayúsculas y tildes)..."
               value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                setPage(1);
+              }}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
             />
           </div>
@@ -330,7 +453,10 @@ export default function MockExamForm({
               <div className="flex flex-wrap gap-1">
                 <button
                   type="button"
-                  onClick={() => setSelectedCategory(null)}
+                  onClick={() => {
+                    setSelectedCategory(null);
+                    setPage(1);
+                  }}
                   className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                     selectedCategory === null
                       ? "bg-blue-600 text-white"
@@ -343,7 +469,10 @@ export default function MockExamForm({
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(selectedCategory === cat ? null : cat)}
+                    onClick={() => {
+                      setSelectedCategory(selectedCategory === cat ? null : cat);
+                      setPage(1);
+                    }}
                     className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                       selectedCategory === cat
                         ? "bg-blue-600 text-white"
@@ -381,7 +510,7 @@ export default function MockExamForm({
               <button
                 type="button"
                 onClick={handleAddTagged}
-                disabled={!selectedTag}
+                disabled={!selectedTag || loadingBatch}
                 className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
               >
                 Añadir todas del tag
@@ -408,21 +537,23 @@ export default function MockExamForm({
             <button
               type="button"
               onClick={handleAddRandom}
-              className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+              disabled={loadingBatch}
+              className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
             >
               Añadir al azar
             </button>
             <button
               type="button"
               onClick={handleSelectVisible}
-              className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+              disabled={pageItems.length === 0}
+              className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
             >
               Seleccionar visibles
             </button>
             <button
               type="button"
               onClick={handleClearSelection}
-              className="rounded-lg border border-red-300 dark:border-red-900/60 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+              className="rounded-lg border border-red-300 dark:border-red-900/60 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-slate-950/40 transition-colors"
             >
               Vaciar selección
             </button>
@@ -430,12 +561,16 @@ export default function MockExamForm({
 
           {/* Question List */}
           <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 p-2 bg-slate-50/50 dark:bg-slate-950/30">
-            {visibleQuestions.length === 0 ? (
+            {loadingPage && pageItems.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                Cargando preguntas...
+              </div>
+            ) : pageItems.length === 0 ? (
               <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                 No hay preguntas que coincidan con los filtros.
               </div>
             ) : (
-              visibleQuestions.map((q) => {
+              pageItems.map((q) => {
                 const isChecked = selectedIds.includes(q.id);
                 return (
                   <label
@@ -470,6 +605,33 @@ export default function MockExamForm({
               })
             )}
           </div>
+
+          {/* Pagination bar */}
+          {totalMatching > 0 && (
+            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 pt-1">
+              <span>
+                Página {page} de {Math.max(1, totalPages)} · {totalMatching} preguntas
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1 || loadingPage}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages || loadingPage}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+                >
+                  Siguiente
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

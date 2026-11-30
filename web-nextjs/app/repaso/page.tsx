@@ -50,50 +50,53 @@ export default async function RepasoConfigPage(props?: RepasoConfigPageProps) {
   let initialTags: string[] = [];
   let unauthorized = false;
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/exam-types`, {
+  const [examTypesRes, activeRes, filtersRes] = await Promise.all([
+    fetch(`${apiBaseUrl}/api/exam-types`, {
       method: "GET",
       headers,
       cache: "no-store",
-    });
-    if (res.status === 401) {
-      unauthorized = true;
-    } else if (res.ok) {
-      examTypes = await res.json();
-    }
-  } catch {}
+    }).catch(() => null),
+    fetch(`${apiBaseUrl}/api/review-sessions`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    }).catch(() => null),
+    fetch(`${apiBaseUrl}/api/review-sessions/filters`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    }).catch(() => null),
+  ]);
+
+  if (examTypesRes?.status === 401 || activeRes?.status === 401) {
+    unauthorized = true;
+  }
 
   if (unauthorized) {
     redirect("/logout");
     return null;
   }
 
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/review-sessions`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data = await res.json();
+  if (examTypesRes?.ok) {
+    try {
+      examTypes = await examTypesRes.json();
+    } catch {}
+  }
+  if (activeRes?.ok) {
+    try {
+      const data = await activeRes.json();
       if (Array.isArray(data)) {
         activeSessions = data;
       }
-    }
-  } catch {}
-
-  try {
-    const res = await fetch(`${apiBaseUrl}/api/review-sessions/filters`, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const data: ReviewFiltersResponse = await res.json();
+    } catch {}
+  }
+  if (filtersRes?.ok) {
+    try {
+      const data: ReviewFiltersResponse = await filtersRes.json();
       initialCategories = Array.isArray(data?.categories) ? data.categories : [];
       initialTags = Array.isArray(data?.tags) ? data.tags : [];
-    }
-  } catch {}
+    } catch {}
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors">

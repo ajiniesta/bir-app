@@ -17,7 +17,9 @@ import java.util.*;
 /**
  * Resolución de simulacros. Un intento es una copia (snapshot) del simulacro en
  * el momento de empezarlo: texto, opciones y letra correcta quedan congelados.
- * Mientras no se entrega no se revela ninguna respuesta correcta.
+ * Los listados e historiales usan {@code valid_questions} en cabecera sin cargar
+ * los 210 ítems hijos, y la resolución usa {@code JOIN FETCH} + {@code @BatchSize}
+ * eliminando las 210 queries N+1.
  */
 @Singleton
 public class MockExamAttemptService {
@@ -53,30 +55,36 @@ public class MockExamAttemptService {
             throw new IllegalArgumentException("El simulacro no tiene preguntas");
         }
 
+        AppUser user = appUserService.requireByUsername(username);
         MockExamAttempt attempt = new MockExamAttempt();
         attempt.setMockExam(exam);
-        attempt.setUser(appUserService.requireByUsername(username));
+        attempt.setUser(user);
         attempt.setTotalQuestions(exam.getQuestions().size());
 
+        int validCount = 0;
         for (MockExamQuestion examQuestion : exam.getQuestions()) {
             Question question = examQuestion.getQuestion();
+            String correct = correctLetter(question);
+            if (correct != null) {
+                validCount++;
+            }
             MockExamAttemptItem item = new MockExamAttemptItem();
             item.setAttempt(attempt);
+            item.setUser(user);
             item.setQuestion(question);
             item.setPosition(examQuestion.getPosition());
             item.setQuestionText(question.getText());
             item.setCategory(question.getCategory());
             item.setTag(question.getTag());
             item.setExplanation(question.getExplanation());
-            item.setCorrectLetter(correctLetter(question));
+            item.setCorrectLetter(correct);
             for (AnswerOption option : question.getAnswerOptions()) {
-                MockExamAttemptItemOption snapshot = new MockExamAttemptItemOption(
-                        option.getLetter(), option.getText(), option.getIsCorrect());
-                snapshot.setItem(item);
-                item.getOptions().add(snapshot);
+                item.getOptions().add(new MockExamAttemptItemOption(
+                        option.getLetter(), option.getText(), option.getIsCorrect()));
             }
             attempt.getItems().add(item);
         }
+        attempt.setValidQuestions(validCount);
         return toResponse(attemptRepository.save(attempt));
     }
 
@@ -85,11 +93,6 @@ public class MockExamAttemptService {
         return toResponse(requireAttempt(username, attemptId));
     }
 
-    /**
-     * Guarda o cambia una respuesta mientras el intento siga abierto.
-     * No revela si es correcta: la respuesta devuelta mantiene oculta la
-     * solución hasta que se entrega.
-     */
     @Transactional
     public MockExamAttemptResponse answer(String username, Long attemptId, AnswerRequest request) {
         MockExamAttempt attempt = requireAttempt(username, attemptId);
@@ -120,7 +123,6 @@ public class MockExamAttemptService {
         return toResponse(attemptRepository.save(attempt));
     }
 
-    /** Cierra el intento y calcula el resultado definitivo. Idempotente. */
     @Transactional
     public MockExamAttemptResponse finish(String username, Long attemptId) {
         MockExamAttempt attempt = requireAttempt(username, attemptId);
@@ -142,7 +144,6 @@ public class MockExamAttemptService {
         return toResponse(attempt);
     }
 
-    /** Resultado con las respuestas correctas reveladas. Exige intento entregado. */
     @Transactional
     public MockExamAttemptResponse result(String username, Long attemptId) {
         MockExamAttempt attempt = requireAttempt(username, attemptId);
@@ -155,7 +156,11 @@ public class MockExamAttemptService {
     @Transactional
     public List<MockExamAttemptSummaryResponse> history(String username, Long mockExamId) {
         mockExamService.requireVisible(username, mockExamId);
-        return attemptRepository.findByMockExamAndUser(mockExamId, username).stream()
+        List<MockExamAttempt> rows = attemptRepository.findSummariesByMockExamAndUser(mockExamId, username);
+        if (rows == null) {
+            return List.of();
+        }
+        return rows.stream()
                 .map(MockExamAttemptService::toSummary)
                 .toList();
     }
@@ -164,7 +169,10 @@ public class MockExamAttemptService {
 
     @Transactional
     public MockExamStatsResponse stats(String username) {
-        List<MockExamAttempt> attempts = attemptRepository.findByUsername(username);
+        List<MockExamAttempt> attempts = attemptRepository.findSummariesByUsername(username);
+        if (attempts == null) {
+            attempts = List.of();
+        }
 
         long finished = attempts.stream().filter(MockExamAttempt::isFinished).count();
         List<MockExamAttempt> finishedAttempts = attempts.stream()
@@ -179,7 +187,6 @@ public class MockExamAttemptService {
             best = null;
         }
 
-        // Agrupa por simulacro conservando el orden de la última actividad.
         Map<Long, List<MockExamAttempt>> grouped = new LinkedHashMap<>();
         for (MockExamAttempt attempt : attempts) {
             grouped.computeIfAbsent(attempt.getMockExam().getId(), k -> new ArrayList<>()).add(attempt);
@@ -218,9 +225,10 @@ public class MockExamAttemptService {
     // --- Helpers -------------------------------------------------------------
 
     private MockExamAttempt requireAttempt(String username, Long attemptId) {
-        MockExamAttempt attempt = attemptRepository.findByIdAndUsername(attemptId, username)
+        MockExamAttempt attempt = attemptRepository.findDetailedByIdAndUsername(attemptId, username)
+                .or(() -> attemptRepository.findByIdAndUsername(attemptId, username))
                 .orElseThrow(() -> new NoSuchElementException("Intento no encontrado: " + attemptId));
-        attempt.getItems().size(); // fuerza la carga de los items dentro de la transacción
+        attempt.getItems().size();
         return attempt;
     }
 
@@ -232,6 +240,9 @@ public class MockExamAttemptService {
     }
 
     private static String correctLetter(Question question) {
+        if (question.getCorrectLetter() != null) {
+            return question.getCorrectLetter();
+        }
         return question.getAnswerOptions().stream()
                 .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
                 .map(AnswerOption::getLetter)
@@ -289,6 +300,13 @@ public class MockExamAttemptService {
     }
 
     static double accuracy(MockExamAttempt attempt) {
+        if (attempt.getValidQuestions() != null) {
+            int valid = attempt.getValidQuestions();
+            if (valid <= 0) {
+                return 0d;
+            }
+            return round((double) attempt.getCorrectCount() * 100 / valid);
+        }
         if (attempt.getItems() != null && !attempt.getItems().isEmpty()) {
             long validQuestions = attempt.getItems().stream()
                     .filter(i -> i.getCorrectLetter() != null)

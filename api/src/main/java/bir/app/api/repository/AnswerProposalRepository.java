@@ -25,6 +25,42 @@ public interface AnswerProposalRepository extends JpaRepository<AnswerProposal, 
     @Query("SELECT p FROM AnswerProposal p ORDER BY p.createdAt ASC")
     List<AnswerProposal> findOrdered();
 
+    @Query("""
+            SELECT DISTINCT p FROM AnswerProposal p
+            LEFT JOIN FETCH p.question q
+            LEFT JOIN FETCH q.examType e
+            JOIN FETCH p.proposedBy
+            LEFT JOIN FETCH p.reviewedBy
+            LEFT JOIN FETCH p.appliedBy
+            WHERE (:examType = '' OR (e IS NOT NULL AND UPPER(e.code) = :examType))
+            ORDER BY p.createdAt ASC
+            """)
+    List<AnswerProposal> findForReviewAll(String examType);
+
+    @Query("""
+            SELECT DISTINCT p FROM AnswerProposal p
+            LEFT JOIN FETCH p.question q
+            LEFT JOIN FETCH q.examType e
+            JOIN FETCH p.proposedBy
+            LEFT JOIN FETCH p.reviewedBy
+            LEFT JOIN FETCH p.appliedBy
+            WHERE p.status = :status
+              AND (:examType = '' OR (e IS NOT NULL AND UPPER(e.code) = :examType))
+            ORDER BY p.createdAt ASC
+            """)
+    List<AnswerProposal> findForReviewByStatus(ProposalStatus status, String examType);
+
+    @Query("""
+            SELECT p FROM AnswerProposal p
+            LEFT JOIN FETCH p.question q
+            LEFT JOIN FETCH q.examType
+            JOIN FETCH p.proposedBy
+            LEFT JOIN FETCH p.reviewedBy
+            LEFT JOIN FETCH p.appliedBy
+            WHERE p.id = :id
+            """)
+    Optional<AnswerProposal> findDetailedById(Long id);
+
     long countByStatus(ProposalStatus status);
 
     /** Propuestas de un conjunto de preguntas (revisión de duplicados). */

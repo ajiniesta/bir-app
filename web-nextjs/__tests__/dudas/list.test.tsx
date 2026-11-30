@@ -237,4 +237,45 @@ describe('DoubtQuestionsPage (/dudas)', () => {
     const pageLinks = within(paginationNav).getAllByRole('link');
     expect(pageLinks.map((l) => l.textContent?.trim())).toEqual(['Anterior', '1', '2', '3', 'Siguiente']);
   });
+
+  it('dispatches all 4 SSR backend fetches concurrently via Promise.all instead of sequentially', async () => {
+    mockAuth.mockResolvedValue({
+      user: {
+        name: 'student',
+        role: 'USER',
+        roles: ['ROLE_USER'],
+        accessToken: 'token-user',
+      },
+    });
+
+    const resolvers: Array<() => void> = [];
+    (global.fetch as jest.Mock).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          if (url.includes('/api/question-status/doubts')) {
+            resolve({ ok: true, status: 200, json: async () => MOCK_DOUBTS_PAGE_RESPONSE });
+          } else if (url.includes('/api/exam-types')) {
+            resolve({ ok: true, status: 200, json: async () => MOCK_EXAM_TYPES });
+          } else if (url.includes('/api/questions/categories')) {
+            resolve({ ok: true, status: 200, json: async () => MOCK_CATEGORIES });
+          } else {
+            resolve({ ok: true, status: 200, json: async () => MOCK_TAGS });
+          }
+        });
+      });
+    });
+
+    const pagePromise = DoubtQuestionsPage({ searchParams: Promise.resolve({}) });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // All 4 fetches must already be in flight before the first one resolves
+    expect((global.fetch as jest.Mock).mock.calls).toHaveLength(4);
+
+    resolvers.forEach((r) => r());
+    const Component = await pagePromise;
+    render(Component);
+    expect(screen.getByRole('heading', { name: /preguntas en duda/i, level: 1 })).toBeInTheDocument();
+  });
 });

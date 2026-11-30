@@ -70,14 +70,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - module: db-migrations
+            file: ./db-migrations/Dockerfile
+            platforms: linux/amd64,linux/arm64
           - module: api
             file: ./api/Dockerfile
-          - module: api-graalvm
-            file: ./api/Dockerfile.graalvm
-          - module: web
-            file: ./web/Dockerfile
+            platforms: linux/amd64,linux/arm64
+          #- module: api-graalvm
+          #  file: ./api/Dockerfile.graalvm
+          #  platforms: linux/amd64
+          #- module: web
+          #  file: ./web/Dockerfile
+          #  platforms: linux/amd64,linux/arm64
           - module: web-nextjs
             file: ./web-nextjs/Dockerfile
+            platforms: linux/amd64,linux/arm64
     steps:
       - uses: actions/checkout@v4
       - name: Habilitar emulación ARM64
@@ -113,7 +120,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platforms }}
           file: ${{ matrix.file }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}

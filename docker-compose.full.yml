@@ -27,18 +27,16 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # Ejecuta los changelogs de Liquibase una sola vez y termina. api y web
-  # esperan a que este contenedor acabe con código 0.
+  # Ejecuta los changelogs de Liquibase desde su propia imagen autocontenida y termina.
   migrations:
-    image: liquibase/liquibase:4.31
-    volumes:
-      - ./db-migrations/src/main/resources/db/changelog:/liquibase/changelog:ro
+    image: bir-app-db-migrations:local
+    build:
+      context: .
+      dockerfile: db-migrations/Dockerfile
     environment:
       LIQUIBASE_COMMAND_URL: jdbc:postgresql://postgres:5432/bir_app
       LIQUIBASE_COMMAND_USERNAME: ${DB_USERNAME:-bir_app}
       LIQUIBASE_COMMAND_PASSWORD: ${DB_PASSWORD:-bir_app_secret}
-      # La ruta es relativa al directorio de trabajo de la imagen (/liquibase),
-      # donde está montado el changelog; los <include> resuelven contra él.
       LIQUIBASE_COMMAND_CHANGELOG_FILE: changelog/db.changelog-master.xml
       # Contexto "seed": datos de ejemplo (bancos, demo, admin).
       LIQUIBASE_COMMAND_CONTEXT_FILTER: seed
