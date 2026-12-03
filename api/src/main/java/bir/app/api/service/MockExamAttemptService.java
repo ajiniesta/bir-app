@@ -1,6 +1,7 @@
 package bir.app.api.service;
 
 import bir.app.api.dto.AnswerRequest;
+import bir.app.api.dto.BulkAnswerRequest;
 import bir.app.api.dto.MockExamAttemptResponse;
 import bir.app.api.dto.MockExamAttemptSummaryResponse;
 import bir.app.api.dto.MockExamStatsResponse;
@@ -120,6 +121,65 @@ public class MockExamAttemptService {
         item.setAnsweredAt(LocalDateTime.now());
         recalculateCounters(attempt);
 
+        return toResponse(attemptRepository.save(attempt));
+    }
+
+    @Transactional
+    public MockExamAttemptResponse answerBulk(String username, Long attemptId, BulkAnswerRequest request) {
+        MockExamAttempt attempt = requireAttempt(username, attemptId);
+        if (attempt.isFinished()) {
+            throw new IllegalArgumentException("El simulacro ya ha sido entregado");
+        }
+
+        Map<Integer, MockExamAttemptItem> itemByPos = new HashMap<>();
+        for (MockExamAttemptItem item : attempt.getItems()) {
+            itemByPos.put(item.getPosition(), item);
+        }
+
+        List<AnswerRequest> incoming = request != null && request.answers() != null
+                ? request.answers()
+                : List.of();
+        Map<Integer, String> validatedByPos = new LinkedHashMap<>();
+
+        for (AnswerRequest answer : incoming) {
+            if (answer == null || answer.position() == null || answer.letter() == null || answer.letter().isBlank()) {
+                throw new IllegalArgumentException("Respuesta inválida en el envío en bloque");
+            }
+            if (validatedByPos.containsKey(answer.position())) {
+                throw new IllegalArgumentException("Posición duplicada en el envío: " + answer.position());
+            }
+            MockExamAttemptItem item = itemByPos.get(answer.position());
+            if (item == null) {
+                throw new NoSuchElementException("Pregunta no encontrada en el intento: " + answer.position());
+            }
+            String letter = answer.letter().trim().toUpperCase();
+            boolean validLetter = item.getOptions().stream()
+                    .anyMatch(o -> o.getLetter().equalsIgnoreCase(letter));
+            if (!validLetter) {
+                throw new IllegalArgumentException("Opción no válida: " + letter);
+            }
+            validatedByPos.put(answer.position(), letter);
+        }
+
+        boolean replaceExisting = request != null && Boolean.TRUE.equals(request.replaceExisting());
+        LocalDateTime now = LocalDateTime.now();
+
+        for (MockExamAttemptItem item : attempt.getItems()) {
+            String letter = validatedByPos.get(item.getPosition());
+            if (letter != null) {
+                item.setSelectedLetter(letter);
+                item.setIsCorrect(item.getCorrectLetter() == null
+                        ? null
+                        : letter.equalsIgnoreCase(item.getCorrectLetter()));
+                item.setAnsweredAt(now);
+            } else if (replaceExisting) {
+                item.setSelectedLetter(null);
+                item.setIsCorrect(null);
+                item.setAnsweredAt(null);
+            }
+        }
+
+        recalculateCounters(attempt);
         return toResponse(attemptRepository.save(attempt));
     }
 

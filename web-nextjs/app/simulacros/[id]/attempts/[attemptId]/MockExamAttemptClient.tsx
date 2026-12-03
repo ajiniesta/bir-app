@@ -1,10 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MockExamAttemptResponse, MockExamAttemptItem } from "../../../types";
 import { getQuestionTags } from "@/app/lib/questionTags";
+import AnswerSheetUploadModal, {
+  BulkAnswerPayloadItem,
+} from "../../../omr/AnswerSheetUploadModal";
+
+const NUMBER_KEY_TO_LETTER: Record<string, string> = {
+  "1": "A",
+  "2": "B",
+  "3": "C",
+  "4": "D",
+};
 
 interface MockExamAttemptClientProps {
   initialAttempt: MockExamAttemptResponse;
@@ -37,16 +47,120 @@ export default function MockExamAttemptClient({
     currentItem?.selectedLetter || ""
   );
   const [saved, setSaved] = useState(false);
+  const [bulkSuccessMsg, setBulkSuccessMsg] = useState<string | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function handleSelectQuestion(pos: number) {
-    setCurrentPosition(pos);
-    const item = attempt.items.find((i) => i.position === pos);
-    setSelectedLetter(item?.selectedLetter || "");
+  const omrQuestions = attempt.items.map((item) => ({
+    position: item.position,
+    options: item.options.map((o) => o.letter),
+  }));
+
+  async function handleApplyScannedAnswers(answers: BulkAnswerPayloadItem[]) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+
+    const res = await fetch(`/api/mock-exam-attempts/${attempt.id}/answers/bulk`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        answers,
+        replaceExisting: true,
+      }),
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || "Error al cargar las respuestas escaneadas");
+    }
+
+    const updated: MockExamAttemptResponse = await res.json();
+    setAttempt(updated);
+    const updatedCurrent = updated.items.find((i) => i.position === currentPosition);
+    setSelectedLetter(updatedCurrent?.selectedLetter || "");
     setSaved(false);
     setError(null);
+    setBulkSuccessMsg(
+      `Se han cargado ${updated.answeredCount} respuestas desde la hoja escaneada. Revisa el simulacro y pulsa «Entregar simulacro» cuando quieras enviarlo.`
+    );
+    setUploadModalOpen(false);
   }
+
+  const handleSelectQuestion = useCallback(
+    (pos: number) => {
+      setCurrentPosition(pos);
+      const item = attempt.items.find((i) => i.position === pos);
+      setSelectedLetter(item?.selectedLetter || "");
+      setSaved(false);
+      setError(null);
+    },
+    [attempt.items]
+  );
+
+  useEffect(() => {
+    if (uploadModalOpen) {
+      return;
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+        if (tag === "INPUT") {
+          const inputType = (target as HTMLInputElement).type;
+          if (inputType !== "radio" && inputType !== "button" && inputType !== "checkbox") {
+            return;
+          }
+        }
+      }
+
+      const mappedLetter = NUMBER_KEY_TO_LETTER[e.key];
+      if (mappedLetter && !submitting) {
+        const matchedOption = currentItem?.options.find(
+          (opt) => opt.letter.toUpperCase() === mappedLetter
+        );
+        if (matchedOption) {
+          e.preventDefault();
+          setSelectedLetter(matchedOption.letter);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (currentPosition > 1) {
+          handleSelectQuestion(currentPosition - 1);
+        }
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (currentPosition < attempt.totalQuestions) {
+          handleSelectQuestion(currentPosition + 1);
+        }
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    uploadModalOpen,
+    submitting,
+    currentPosition,
+    attempt.totalQuestions,
+    currentItem,
+    handleSelectQuestion,
+  ]);
 
   async function handleSaveAnswer(goNext: boolean) {
     if (!currentItem || !selectedLetter) {
@@ -155,6 +269,12 @@ export default function MockExamAttemptClient({
         </div>
       )}
 
+      {bulkSuccessMsg && (
+        <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 p-3 text-sm text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+          {bulkSuccessMsg}
+        </div>
+      )}
+
       {error && (
         <div className="rounded-lg bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-800 dark:text-red-300 border border-red-200 dark:border-red-900/60">
           {error}
@@ -162,14 +282,21 @@ export default function MockExamAttemptClient({
       )}
 
       {/* Header bar */}
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <span className="text-sm font-semibold text-slate-700 dark:text-slate-300">
           Pregunta {currentPosition} de {attempt.totalQuestions}
         </span>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
             Respondidas: {attempt.answeredCount} / {attempt.totalQuestions}
           </span>
+          <button
+            type="button"
+            onClick={() => setUploadModalOpen(true)}
+            className="rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+          >
+            Subir hoja de respuestas
+          </button>
           <Link
             href={`/simulacros/${mockExamId}`}
             className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
@@ -178,6 +305,15 @@ export default function MockExamAttemptClient({
           </Link>
         </div>
       </div>
+
+      <AnswerSheetUploadModal
+        isOpen={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        examTitle={attempt.mockExamTitle}
+        questions={omrQuestions}
+        existingAnsweredCount={attempt.answeredCount}
+        onApplyAnswers={handleApplyScannedAnswers}
+      />
 
       {/* Progress bar */}
       <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2">
@@ -301,6 +437,8 @@ export default function MockExamAttemptClient({
             <button
               type="button"
               onClick={() => handleSelectQuestion(currentPosition - 1)}
+              aria-keyshortcuts="ArrowLeft"
+              title="Pregunta anterior (←)"
               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
             >
               Anterior
@@ -310,6 +448,8 @@ export default function MockExamAttemptClient({
             <button
               type="button"
               onClick={() => handleSelectQuestion(currentPosition + 1)}
+              aria-keyshortcuts="ArrowRight"
+              title="Pregunta siguiente (→)"
               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
             >
               Siguiente

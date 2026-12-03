@@ -1,6 +1,7 @@
 package bir.app.api.controller;
 
 import bir.app.api.dto.AnswerRequest;
+import bir.app.api.dto.BulkAnswerRequest;
 import bir.app.api.dto.MockExamAttemptResponse;
 import bir.app.api.service.MockExamAttemptService;
 import io.micronaut.http.annotation.*;
@@ -33,6 +34,13 @@ public class MockExamAttemptController {
                                           Long id,
                                           @Body @Valid AnswerRequest request) {
         return attemptService.answer(authentication.getName(), id, request);
+    }
+
+    @Post("/{id}/answers/bulk")
+    public MockExamAttemptResponse answerBulk(Authentication authentication,
+                                              Long id,
+                                              @Body @Valid BulkAnswerRequest request) {
+        return attemptService.answerBulk(authentication.getName(), id, request);
     }
 
     @Post("/{id}/finish")

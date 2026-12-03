@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MockExamResponse, MockExamAttemptSummary } from "../types";
 import { getQuestionTags } from "@/app/lib/questionTags";
+import AnswerSheetUploadModal, {
+  BulkAnswerPayloadItem,
+} from "../omr/AnswerSheetUploadModal";
 
 interface MockExamDetailClientProps {
   mockExam: MockExamResponse;
@@ -39,9 +42,55 @@ export default function MockExamDetailClient({
   const router = useRouter();
   const [starting, setStarting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const inProgressAttempt = attempts.find((a) => !a.finished);
+
+  const omrQuestions = (mockExam.questions || []).map((q) => ({
+    position: q.position,
+    options: (q.options || []).map((o) => o.letter),
+  }));
+
+  async function handleApplyScannedAnswers(answers: BulkAnswerPayloadItem[]) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+
+    let targetAttemptId = inProgressAttempt?.id;
+    if (!targetAttemptId) {
+      const startRes = await fetch(`/api/mock-exams/${mockExam.id}/attempts`, {
+        method: "POST",
+        headers,
+      });
+      if (!startRes.ok) {
+        const errData = await startRes.json().catch(() => null);
+        throw new Error(errData?.error || "No se pudo iniciar el intento del simulacro");
+      }
+      const created = await startRes.json();
+      targetAttemptId = created.id;
+    }
+
+    const bulkRes = await fetch(`/api/mock-exam-attempts/${targetAttemptId}/answers/bulk`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        answers,
+        replaceExisting: true,
+      }),
+    });
+
+    if (!bulkRes.ok) {
+      const errData = await bulkRes.json().catch(() => null);
+      throw new Error(errData?.error || "Error al rellenar las respuestas del simulacro");
+    }
+
+    setUploadModalOpen(false);
+    router.push(`/simulacros/${mockExam.id}/attempts/${targetAttemptId}`);
+  }
 
   async function handleStartAttempt() {
     setError(null);
@@ -161,7 +210,15 @@ export default function MockExamDetailClient({
           <div className="text-xl font-bold text-slate-900 dark:text-white">{mockExam.questionCount}</div>
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setUploadModalOpen(true)}
+            className="inline-flex items-center justify-center rounded-lg border border-blue-600 dark:border-blue-500 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors"
+          >
+            Subir hoja de respuestas
+          </button>
+
           {inProgressAttempt ? (
             <Link
               href={`/simulacros/${mockExam.id}/attempts/${inProgressAttempt.id}`}
@@ -181,6 +238,15 @@ export default function MockExamDetailClient({
           )}
         </div>
       </div>
+
+      <AnswerSheetUploadModal
+        isOpen={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        examTitle={mockExam.title}
+        questions={omrQuestions}
+        existingAnsweredCount={inProgressAttempt?.answeredCount || 0}
+        onApplyAnswers={handleApplyScannedAnswers}
+      />
 
       {/* Questions list */}
       <div>
