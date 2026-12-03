@@ -2,6 +2,16 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import SimulacroDetailPage from '@/app/simulacros/[id]/page';
 import { auth } from '@/auth';
+import { rasterizeUploadedSheet } from '@/app/simulacros/omr/fileRasterizer';
+import { scanOmrSheet } from '@/app/simulacros/omr/omrScanner';
+
+jest.mock('@/app/simulacros/omr/fileRasterizer', () => ({
+  rasterizeUploadedSheet: jest.fn(),
+}));
+
+jest.mock('@/app/simulacros/omr/omrScanner', () => ({
+  scanOmrSheet: jest.fn(),
+}));
 
 const mockPush = jest.fn();
 const mockRedirect = jest.fn();
@@ -200,5 +210,88 @@ describe('SimulacroDetailPage (/simulacros/[id])', () => {
     render(Component);
 
     expect(screen.getByText(/todavía no has resuelto este simulacro/i)).toBeInTheDocument();
+  });
+
+  it('allows uploading a scanned answer sheet, starting attempt, filling bulk answers, and redirecting without finishing', async () => {
+    const user = userEvent.setup();
+    mockAuth.mockResolvedValue({
+      user: { name: 'user1', role: 'USER', roles: ['ROLE_USER'], accessToken: 'token-1' },
+    });
+
+    (rasterizeUploadedSheet as jest.Mock).mockResolvedValueOnce([
+      { width: 100, height: 132, data: new Uint8ClampedArray(100 * 132 * 4) },
+    ]);
+    (scanOmrSheet as jest.Mock).mockReturnValueOnce({
+      items: [
+        { position: 1, status: 'ANSWERED', selectedLetter: 'B', candidateLetters: ['B'], scores: { A: 0.05, B: 0.65 } },
+        { position: 2, status: 'BLANK', selectedLetter: null, candidateLetters: [], scores: { A: 0.04, B: 0.05 } },
+      ],
+      answeredCount: 1,
+      blankCount: 1,
+      ambiguousCount: 0,
+      rotationDegrees: 0,
+      warpedImage: { width: 100, height: 132, data: new Uint8ClampedArray(100 * 132 * 4) },
+    });
+
+    (global.fetch as jest.Mock)
+      // GET /api/mock-exams/1
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => MOCK_DETAIL,
+      })
+      // GET /api/mock-exams/1/attempts (no in-progress attempt)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [],
+      })
+      // POST /api/mock-exams/1/attempts
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 99, mockExamId: 1, finished: false, totalQuestions: 2, answeredCount: 0, items: [] }),
+      })
+      // POST /api/mock-exam-attempts/99/answers/bulk
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ id: 99, mockExamId: 1, finished: false, totalQuestions: 2, answeredCount: 1, items: [] }),
+      });
+
+    const Component = await SimulacroDetailPage({ params: Promise.resolve({ id: '1' }) });
+    render(Component);
+
+    const openUploadBtn = screen.getByRole('button', { name: /subir hoja de respuestas/i });
+    await user.click(openUploadBtn);
+
+    const fileInput = screen.getByLabelText(/seleccionar hoja de respuestas escaneada/i);
+    const fakeFile = new File(['fake-scan'], 'hoja.png', { type: 'image/png' });
+    await user.upload(fileInput, fakeFile);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /rellenar simulacro/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /rellenar simulacro/i }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/mock-exams/1/attempts'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/mock-exam-attempts/99/answers/bulk'),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            answers: [{ position: 1, letter: 'B' }],
+            replaceExisting: true,
+          }),
+        })
+      );
+      // Must NOT finish the attempt automatically
+      expect(global.fetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('/finish'),
+        expect.anything()
+      );
+      expect(mockPush).toHaveBeenCalledWith('/simulacros/1/attempts/99');
+    });
   });
 });

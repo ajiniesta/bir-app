@@ -108,5 +108,57 @@ describe('SimulacroPdfPage (/simulacros/[id]/pdf)', () => {
 
     // Answer sheet
     expect(screen.getByRole('heading', { level: 2, name: /hoja de respuestas/i })).toBeInTheDocument();
+    expect(screen.getByTestId('omr-svg-template')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-fiducial-tl')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-fiducial-tr')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-fiducial-br')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-fiducial-bl')).toBeInTheDocument();
+    // Only renders rows 1..2 for a 2-question exam, never 3..210
+    expect(screen.getByTestId('omr-row-1')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-row-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('omr-row-3')).not.toBeInTheDocument();
+  });
+
+  it('fits all 210 questions inside the single-page OMR SVG answer sheet when exam has 210 questions', async () => {
+    mockAuth.mockResolvedValue({
+      user: { name: 'user1', role: 'USER', roles: ['ROLE_USER'], accessToken: 'token-1' },
+    });
+
+    const exam210 = {
+      ...MOCK_EXAM_FOR_PDF,
+      questionCount: 210,
+      questions: Array.from({ length: 210 }, (_, idx) => ({
+        position: idx + 1,
+        questionId: 1000 + idx,
+        text: `Enunciado pregunta ${idx + 1}`,
+        category: 'General',
+        tag: null,
+        explanation: null,
+        options: [
+          { letter: 'A', text: 'Opción A' },
+          { letter: 'B', text: 'Opción B' },
+          { letter: 'C', text: 'Opción C' },
+          { letter: 'D', text: 'Opción D' },
+        ],
+      })),
+    };
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => exam210,
+    });
+
+    const Component = await SimulacroPdfPage({
+      params: Promise.resolve({ id: '1' }),
+    });
+    render(Component);
+
+    const svg = screen.getByTestId('omr-svg-template');
+    expect(svg).toBeInTheDocument();
+    expect(screen.getByTestId('omr-row-1')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-row-200')).toBeInTheDocument();
+    expect(screen.getByTestId('omr-row-210')).toBeInTheDocument();
+    // Single answer-sheet section
+    expect(screen.getAllByTestId('omr-answer-sheet')).toHaveLength(1);
   });
 });

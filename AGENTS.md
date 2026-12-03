@@ -185,6 +185,7 @@ Notes:
 | GET | `/api/mock-exams/{id}/attempts` | authenticated | Current user's attempt history |
 | GET | `/api/mock-exam-attempts/{id}` | owner | Attempt state (correct answers hidden until finished) |
 | POST | `/api/mock-exam-attempts/{id}/answers` | owner | Save/change an answer |
+| POST | `/api/mock-exam-attempts/{id}/answers/bulk` | owner | Save/replace multiple answers in one transaction (used by OMR scanned answer sheet import; keeps attempt open) |
 | POST | `/api/mock-exam-attempts/{id}/finish` | owner | Submit the attempt |
 | GET | `/api/mock-exam-attempts/{id}/result` | owner | Result with correct answers revealed |
 | GET | `/api/stats/mock-exams` | authenticated | Current user's mock exam statistics |
@@ -357,7 +358,7 @@ answer_proposal (id, question_id, proposed_by, proposed_letter, proposed_text, c
 - Access rules: `USER` only sees mock exams of its assigned banks (403 if it has none); ADMIN/CREATOR see all. An attempt is only visible to its owner.
 - Statistics: `GET /api/stats/mock-exams` returns the user's attempt count, average and best score plus a per-mock-exam breakdown.
 - In `web-nextjs` the flow is `/simulacros` (list) → `/simulacros/[id]` (detail + history) → `/simulacros/[id]/attempts/[attemptId]` (answer) → `/simulacros/[id]/attempts/[attemptId]/result`.
-- **Printable PDF / Sheet**: in `web-nextjs`, `/simulacros/[id]/pdf` renders a clean print-optimized view (`@media print` via Tailwind `print:` utilities) with all questions, options (never the correct answer), instructions header, and a final **answer sheet** grid, triggered via `PrintButton` (`window.print()`). *(In legacy `web`, `/simulacros/{id}/pdf` used OpenHTMLtoPDF).*
+- **Printable PDF & OMR Answer Sheet**: in `web-nextjs`, `/simulacros/[id]/pdf` renders a clean print-optimized view (`@media print` via Tailwind `print:` utilities) with all questions, options (never the correct answer), instructions header, and a **single-page OMR SVG answer sheet** (`OmrAnswerSheet.tsx`, `6 × 35` canonical grid supporting up to **210 questions** on one A4 page with 4 QR-like corner fiducial markers and an orientation marker, rendering strictly `1..N` when `N < 210`). Users can then upload a scanned image (`JPG`, `PNG`, `WebP`) or scanned PDF (`pdfjs-dist`) via `AnswerSheetUploadModal.tsx` from either `/simulacros/[id]` or `/simulacros/[id]/attempts/[attemptId]` to detect answers locally (`omrScanner.ts`), pre-fill the attempt via `POST /api/mock-exam-attempts/{id}/answers/bulk`, and leave the attempt in progress ready for review and submission. *(In legacy `web`, `/simulacros/{id}/pdf` used OpenHTMLtoPDF).*
 - Deleting a question that belongs to a mock exam is rejected (`400`); remove it from the mock exam first.
 
 ## Statistics by category (estadísticas por categoría)
